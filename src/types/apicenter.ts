@@ -1,0 +1,920 @@
+export type FlowNodeType =
+  | 'api_trigger'
+  | 'cron_trigger'
+  | 'api_response'
+  | 'var_declare'
+  | 'var_assign'
+  | 'list_op'
+  | 'json_transform'
+  | 'condition'
+  | 'foreach'
+  | 'while'
+  | 'parallel'
+  | 'try_catch'
+  | 'throw_error'
+  | 'early_return'
+  | 'http_request'
+  | 'connector_invoke'
+  | 'db_transaction'
+  | 'cache_op';
+
+export type ContainerNodeType =
+  | 'condition'
+  | 'foreach'
+  | 'while'
+  | 'parallel'
+  | 'try_catch'
+  | 'db_transaction';
+
+export type DataSchemaType =
+  | 'object'
+  | 'array'
+  | 'string'
+  | 'integer'
+  | 'number'
+  | 'boolean'
+  | 'any';
+
+export interface DataSchemaNode {
+  type: DataSchemaType;
+  description?: string;
+  default?: unknown;
+  'x-secret'?: boolean;
+  required?: string[];
+  properties?: Record<string, DataSchemaNode>;
+  items?: DataSchemaNode;
+}
+
+export type ScriptImportRef =
+  | { type: 'script_module'; moduleCode: string }
+  | { type: 'js_package'; packageName: string; alias?: string };
+
+export type ParamMappingSpec =
+  | { sourceType: 'const'; value: unknown }
+  | { sourceType: 'select'; path: string }
+  | { sourceType: 'template'; template: string }
+  | { sourceType: 'script'; expression: string; imports?: ScriptImportRef[] }
+  | { sourceType: 'object'; properties: Record<string, ParamMappingSpec> }
+  | {
+      sourceType: 'array';
+      source: ParamMappingSpec;
+      itemAlias?: string;
+      indexAlias?: string;
+      itemMapping: ParamMappingSpec;
+    };
+
+export interface NodeRetryPolicy {
+  maxAttempts: number;
+  backoff: 'fixed' | 'exponential';
+  initialDelayMs: number;
+  retryStatusCodes?: number[];
+}
+
+export interface ErrorPolicy {
+  mode: 'fail' | 'retry' | 'continue';
+  retry?: NodeRetryPolicy;
+}
+
+export interface ApiParamDef {
+  name: string;
+  in: 'path' | 'query' | 'header';
+  dataType: 'string' | 'integer' | 'number' | 'boolean' | 'array';
+  required: boolean;
+  defaultValue?: unknown;
+  secret?: boolean;
+  description?: string;
+}
+
+export interface ErrorTemplateSpec {
+  enabled: boolean;
+  forceHttpStatus: number | null;
+  contentType: string;
+  bodyTemplate: string;
+}
+
+export interface ApiTriggerConfig {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+  path: string;
+  parameters: ApiParamDef[];
+  body: {
+    mode: 'none' | 'raw' | 'x-www-form-urlencoded' | 'form-data' | 'binary';
+    contentType?: string;
+    maxBytes?: number;
+    schema?: DataSchemaNode;
+  };
+  auth: {
+    type: 'oauth2' | 'none';
+    requiredScopes?: string[];
+  };
+  cors?: {
+    enabled: boolean;
+    allowedOrigins: string[];
+    allowedMethods: string[];
+    allowedHeaders: string[];
+    exposedHeaders: string[];
+    allowCredentials: boolean;
+    maxAgeSeconds: number;
+  };
+  errorTemplate?: ErrorTemplateSpec | null;
+}
+
+export interface CronTriggerConfig {
+  cronExpression: string;
+  timeZone: string;
+  enabled: boolean;
+  concurrencyPolicy: 'skip' | 'queue' | 'parallel';
+  maxQueueSize: number;
+  maxConcurrency: number;
+  misfirePolicy: 'ignore' | 'fire_once';
+  misfireGraceSeconds: number;
+  retryOnFailure?: {
+    maxAttempts: number;
+    delaySeconds: number;
+  };
+  staticInputSchema?: DataSchemaNode;
+  staticInput?: Record<string, unknown>;
+}
+
+export interface ApiResponseConfig {
+  statusCode: ParamMappingSpec;
+  contentType: string;
+  bodyMode: 'json' | 'raw' | 'binary' | 'empty';
+  headers: Record<string, ParamMappingSpec>;
+  body?: ParamMappingSpec | null;
+}
+
+export interface VarDeclareItem {
+  varName: string;
+  dataType: DataSchemaType;
+  initialValue: ParamMappingSpec;
+  schema?: DataSchemaNode;
+  description?: string;
+}
+
+export interface VarAssignItem {
+  targetPath: string;
+  value: ParamMappingSpec;
+}
+
+export type ConditionOperator =
+  | 'eq'
+  | 'ne'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'in'
+  | 'is_empty'
+  | 'is_not_empty';
+
+export interface ConditionRule {
+  left: ParamMappingSpec;
+  operator: ConditionOperator;
+  right?: ParamMappingSpec;
+}
+
+export interface ConditionBranch {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  mode: 'rules' | 'expr';
+  logic?: 'and' | 'or';
+  rules?: ConditionRule[];
+  expr?: string;
+  steps: FlowNode[];
+}
+
+export interface ParallelBranch {
+  id: string;
+  name: string;
+  steps: FlowNode[];
+}
+
+export interface BaseFlowNode {
+  id: string;
+  name: string;
+  type: FlowNodeType;
+  description?: string;
+  disabled?: boolean;
+  errorPolicy?: ErrorPolicy;
+}
+
+export interface ApiTriggerNode extends BaseFlowNode {
+  type: 'api_trigger';
+  config: ApiTriggerConfig;
+}
+
+export interface CronTriggerNode extends BaseFlowNode {
+  type: 'cron_trigger';
+  config: CronTriggerConfig;
+}
+
+export interface ApiResponseNode extends BaseFlowNode {
+  type: 'api_response';
+  config: ApiResponseConfig;
+}
+
+export interface VarDeclareNode extends BaseFlowNode {
+  type: 'var_declare';
+  config: { items: VarDeclareItem[] };
+}
+
+export interface VarAssignNode extends BaseFlowNode {
+  type: 'var_assign';
+  config: { assignments: VarAssignItem[] };
+}
+
+export interface ListOpNode extends BaseFlowNode {
+  type: 'list_op';
+  config: {
+    source: ParamMappingSpec;
+    operation:
+      | 'filter'
+      | 'map'
+      | 'distinct'
+      | 'concat'
+      | 'slice'
+      | 'first'
+      | 'last'
+      | 'count'
+      | 'sort';
+    itemAlias?: string;
+    indexAlias?: string;
+    predicateExpr?: string;
+    mapSpec?: ParamMappingSpec;
+    keyExpr?: string;
+    secondSource?: ParamMappingSpec;
+    start?: number;
+    end?: number;
+    sortField?: string;
+    sortOrder?: 'asc' | 'desc';
+  };
+}
+
+export interface JsonTransformNode extends BaseFlowNode {
+  type: 'json_transform';
+  config: {
+    mode: 'mapping' | 'parse' | 'stringify';
+    source?: ParamMappingSpec;
+    targetSchema?: DataSchemaNode;
+    mapping?: ParamMappingSpec;
+  };
+}
+
+export interface ConditionNode extends BaseFlowNode {
+  type: 'condition';
+  config: { branches: ConditionBranch[] };
+}
+
+export interface ForeachNode extends BaseFlowNode {
+  type: 'foreach';
+  config: {
+    source: ParamMappingSpec;
+    itemAlias: string;
+    indexAlias: string;
+    maxIterations: number;
+    steps: FlowNode[];
+  };
+}
+
+export interface WhileNode extends BaseFlowNode {
+  type: 'while';
+  config: {
+    conditionExpr: string;
+    indexAlias: string;
+    maxIterations: number;
+    onMaxIterations?: 'fail' | 'break';
+    steps: FlowNode[];
+  };
+}
+
+export interface ParallelNode extends BaseFlowNode {
+  type: 'parallel';
+  config: {
+    failStrategy: 'fail_fast' | 'wait_all';
+    maxConcurrency: number;
+    branches: ParallelBranch[];
+  };
+}
+
+export interface TryCatchNode extends BaseFlowNode {
+  type: 'try_catch';
+  config: {
+    catchErrorCodes: string[];
+    trySteps: FlowNode[];
+    catchSteps: FlowNode[];
+    finallySteps: FlowNode[];
+  };
+}
+
+export interface ThrowErrorNode extends BaseFlowNode {
+  type: 'throw_error';
+  config: {
+    errorCode: string;
+    httpStatusCode: number;
+    message: ParamMappingSpec;
+    details?: ParamMappingSpec;
+    retryable?: boolean;
+  };
+}
+
+export interface EarlyReturnNode extends BaseFlowNode {
+  type: 'early_return';
+  config: {
+    statusCode?: ParamMappingSpec;
+    contentType?: string;
+    bodyMode?: 'json' | 'raw' | 'binary' | 'empty';
+    headers?: Record<string, ParamMappingSpec>;
+    body?: ParamMappingSpec | null;
+    status?: 'success' | 'failed';
+    reason?: ParamMappingSpec;
+    summary?: ParamMappingSpec;
+  };
+}
+
+export interface HttpRequestNode extends BaseFlowNode {
+  type: 'http_request';
+  config: {
+    connectionCode: string | null;
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD';
+    url: ParamMappingSpec;
+    timeoutMs: number;
+    failOnHttpError: boolean;
+    successStatusCodes: number[];
+    headers: Record<string, ParamMappingSpec>;
+    query: Record<string, ParamMappingSpec>;
+    bodyMode: 'none' | 'json' | 'form' | 'raw';
+    body?: ParamMappingSpec | null;
+    outputSchema?: DataSchemaNode;
+  };
+}
+
+export interface ConnectorInvokeActionConfig {
+  mode: 'action';
+  connectionCode: string;
+  actionCode: string;
+  timeoutMs?: number;
+  failOnHttpError?: boolean;
+  inputs: {
+    path?: Record<string, ParamMappingSpec>;
+    query?: Record<string, ParamMappingSpec>;
+    header?: Record<string, ParamMappingSpec>;
+    body?: ParamMappingSpec | null;
+    params?: Record<string, ParamMappingSpec>;
+  };
+  outputSchema?: DataSchemaNode;
+}
+
+export interface ConnectorInvokeInlineSqlConfig {
+  mode: 'inline_sql';
+  connectionCode: string;
+  actionKind: 'db_query' | 'db_execute';
+  resultMode?: 'list' | 'single' | 'scalar' | 'paged';
+  maxRows?: number;
+  timeoutMs?: number;
+  sql: string;
+  countSql?: string | null;
+  inputs: {
+    params?: Record<string, ParamMappingSpec>;
+  };
+  outputSchema?: DataSchemaNode;
+}
+
+export interface ConnectorInvokeNode extends BaseFlowNode {
+  type: 'connector_invoke';
+  config: ConnectorInvokeActionConfig | ConnectorInvokeInlineSqlConfig;
+}
+
+export interface DbTransactionNode extends BaseFlowNode {
+  type: 'db_transaction';
+  config: {
+    connectionCode: string;
+    isolationLevel?: 'read_committed' | 'repeatable_read' | 'serializable';
+    timeoutMs?: number;
+    steps: FlowNode[];
+  };
+}
+
+export interface CacheOpNode extends BaseFlowNode {
+  type: 'cache_op';
+  config: {
+    connectionCode: string | null;
+    operation: 'get' | 'set' | 'del' | 'incr' | 'expire';
+    key: ParamMappingSpec;
+    value?: ParamMappingSpec;
+    serialization?: 'json' | 'raw';
+    ttlSeconds?: number;
+    incrementBy?: number;
+  };
+}
+
+export type FlowNode =
+  | ApiTriggerNode
+  | CronTriggerNode
+  | ApiResponseNode
+  | VarDeclareNode
+  | VarAssignNode
+  | ListOpNode
+  | JsonTransformNode
+  | ConditionNode
+  | ForeachNode
+  | WhileNode
+  | ParallelNode
+  | TryCatchNode
+  | ThrowErrorNode
+  | EarlyReturnNode
+  | HttpRequestNode
+  | ConnectorInvokeNode
+  | DbTransactionNode
+  | CacheOpNode;
+
+export interface FlowSettings {
+  timeoutMs: number;
+  traceMode: 'off' | 'on_error' | 'sampled' | 'all';
+  traceSampleRate: number;
+  slowThresholdMs: number;
+  maxNestingDepth: number;
+  maxNodeCount: number;
+  maxExecutedSteps: number;
+}
+
+export interface FlowDefinition {
+  schemaVersion: '2.0';
+  flowCode: string;
+  name: string;
+  triggerType: 'api' | 'cron';
+  tags: string[];
+  description: string;
+  settings: FlowSettings;
+  trigger: ApiTriggerNode | CronTriggerNode;
+  steps: FlowNode[];
+  response: ApiResponseNode | null;
+}
+
+export interface ValidationDiagnostic {
+  severity: 'error' | 'warning';
+  nodeId: string;
+  fieldPath?: string;
+  code: string;
+  message: string;
+}
+
+export interface PagedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface FlowGroupDto {
+  groupId: string;
+  parentId: string | null;
+  name: string;
+  sortOrder: number;
+  flowCount: number;
+}
+
+export interface FlowSummaryDto {
+  flowId: string;
+  groupId: string;
+  code: string;
+  name: string;
+  triggerType: 'api' | 'cron';
+  tags: string[];
+  description: string | null;
+  layoutMode: 'vertical' | 'horizontal';
+  latestVersion: number;
+  publishedVersion: number | null;
+  isPublished: boolean;
+  publishedHttpMethod: string | null;
+  publishedNormalizedPath: string | null;
+  publishedCronExpression: string | null;
+  publishedTimeZone: string | null;
+  cronEnabled: boolean;
+  rowVersion: number;
+  updatedAt: string;
+  publishedAt: string | null;
+}
+
+export interface FlowDetailDto {
+  flowId: string;
+  groupId: string;
+  code: string;
+  name: string;
+  triggerType: 'api' | 'cron';
+  tags: string[];
+  description: string | null;
+  layoutMode: 'vertical' | 'horizontal';
+  latestVersion: number;
+  publishedVersion: number | null;
+  isPublished: boolean;
+  cronEnabled: boolean;
+  rowVersion: number;
+  updatedAt: string;
+  publishedAt: string | null;
+  draftDsl: FlowDefinition;
+}
+
+export interface FlowVersionDto {
+  versionId: string;
+  flowId: string;
+  version: number;
+  dslSha256: string;
+  httpMethod: string | null;
+  httpPath: string | null;
+  normalizedPath: string | null;
+  cronExpression: string | null;
+  timeZone: string | null;
+  changeComment: string | null;
+  publishedAt: string;
+}
+
+export interface FlowVersionNodeDiffDto {
+  nodeId: string;
+  nodeType: FlowNodeType;
+  nodeName: string;
+  scopePath: string;
+  changeKind: 'added' | 'removed' | 'modified';
+  beforeNode: FlowNode | null;
+  afterNode: FlowNode | null;
+  changedFields: string[];
+}
+
+export interface FlowVersionDiffDto {
+  flowId: string;
+  fromLabel: string;
+  toLabel: string;
+  triggerChanged: boolean;
+  responseChanged: boolean;
+  settingsChanged: boolean;
+  addedCount: number;
+  removedCount: number;
+  modifiedCount: number;
+  nodes: FlowVersionNodeDiffDto[];
+}
+
+export interface FlowExportDocument {
+  schemaVersion: string;
+  exportedAtUtc: string;
+  flowCode: string;
+  name: string;
+  triggerType: 'api' | 'cron';
+  description: string | null;
+  tags: string[];
+  layoutMode: 'vertical' | 'horizontal';
+  version: number | null;
+  dsl: FlowDefinition;
+}
+
+export interface DebugCaseDto {
+  caseId: string;
+  flowId: string;
+  name: string;
+  input: Record<string, unknown>;
+  mockAuth?: Record<string, unknown> | null;
+  updatedAt: string;
+}
+
+export type ExecutionStatus =
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'cancelled'
+  | 'timed_out';
+
+export type NodeExecutionStatus =
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'cancelled'
+  | 'degraded';
+
+export type TriggerSource = 'gateway' | 'cron' | 'manual' | 'debug';
+
+export interface ExecutionNodeRecordDto {
+  seqNo: number;
+  parentSeqNo: number | null;
+  nodeId: string;
+  nodeType: FlowNodeType;
+  nodeName: string;
+  scopePath: string;
+  iterationIndex: number | null;
+  attempt: number;
+  status: NodeExecutionStatus;
+  startedAt: string;
+  durationMs: number;
+  truncated: boolean;
+  input: unknown;
+  output: unknown;
+  meta: Record<string, unknown>;
+  logs: Array<{
+    level: 'info' | 'warn' | 'error';
+    message: string;
+    data?: unknown;
+    timestamp: string;
+  }>;
+  error: {
+    code: string;
+    message: string;
+    nodeId?: string;
+    httpStatus?: number;
+    details?: unknown;
+  } | null;
+}
+
+export interface ExecutionSummaryDto {
+  executionId: string;
+  traceId: string;
+  flowId: string;
+  flowCode: string;
+  flowName: string;
+  flowVersion: number;
+  triggerType: 'api' | 'cron';
+  triggerSource: TriggerSource;
+  status: ExecutionStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number;
+  summary: Record<string, unknown>;
+  errorSummary: {
+    code: string;
+    message: string;
+    nodeId?: string;
+    httpStatus?: number;
+    details?: unknown;
+  } | null;
+}
+
+export interface ExecutionDetailDto extends ExecutionSummaryDto {
+  entryInput: unknown;
+  response: {
+    statusCode: number;
+    headers: Record<string, string>;
+    body: unknown;
+  } | null;
+  flowDsl: FlowDefinition;
+  nodes: ExecutionNodeRecordDto[];
+}
+
+export type SecretFieldPatch =
+  | { mode: 'keep' }
+  | { mode: 'set'; value: string }
+  | { mode: 'clear' };
+
+export interface SecretEchoValue {
+  hasValue: boolean;
+  maskedValue: '***';
+}
+
+export interface ConnectionHealthSnapshot {
+  connectionCode: string;
+  healthy: boolean;
+  lastLatencyMs: number | null;
+  lastCheckedAtUtc: string | null;
+  lastError: string | null;
+  circuitOpen: boolean;
+}
+
+export interface ConnectionDto {
+  connectionId: string;
+  code: string;
+  name: string;
+  kind: 'http' | 'database' | 'redis';
+  providerType: 'http' | 'mysql' | 'sqlserver' | 'postgresql' | 'redis';
+  groupName: string;
+  tags: string[];
+  description?: string | null;
+  enabled: boolean;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, SecretEchoValue>;
+  configHash: string;
+  health: ConnectionHealthSnapshot | null;
+  actionCount?: number;
+  actions?: ConnectionActionDto[];
+  rowVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConnectionTestResultDto {
+  succeeded: boolean;
+  latencyMs: number;
+  message?: string | null;
+  errorCode?: string | null;
+  checkedAtUtc?: string;
+}
+
+export interface DbColumnSchemaDto {
+  columnName: string;
+  dataType: string;
+  isNullable: boolean;
+  isPrimaryKey: boolean;
+  maxLength?: number | null;
+  comment?: string | null;
+}
+
+export interface DbTableSchemaDto {
+  schemaName: string;
+  tableName: string;
+  columns: DbColumnSchemaDto[];
+  comment?: string | null;
+}
+
+export interface ConnectionActionDto {
+  actionId: string;
+  connectionId: string;
+  actionCode: string;
+  name: string;
+  actionKind: 'http_api' | 'db_query' | 'db_execute';
+  description?: string | null;
+  spec: Record<string, unknown>;
+  inputSchema: DataSchemaNode;
+  outputSchema: DataSchemaNode;
+  rowVersion: number;
+  updatedAt: string;
+}
+
+export interface ScriptModuleDep {
+  type: 'script_module' | 'js_package';
+  ref: string;
+  alias?: string;
+}
+
+export interface ScriptModuleDto {
+  moduleId: string;
+  moduleCode: string;
+  name: string;
+  groupName: string;
+  description?: string | null;
+  code?: string;
+  dtsContent?: string | null;
+  codeSha256: string;
+  deps: ScriptModuleDep[];
+  referenceCount: number;
+  rowVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JsPackageDto {
+  packageId: string;
+  packageName: string;
+  defaultAlias: string;
+  version: string;
+  moduleFormat: 'cjs' | 'esm';
+  bundleCode?: string;
+  dtsContent?: string | null;
+  codeSha256: string;
+  sizeBytes: number;
+  enabled: boolean;
+  description?: string | null;
+  referenceCount: number;
+  rowVersion: number;
+  updatedAt: string;
+}
+
+export interface GlobalVariableDto {
+  variableId: string;
+  varKey: string;
+  valueType: 'string' | 'number' | 'boolean' | 'json';
+  isSecret: boolean;
+  value: unknown | SecretEchoValue;
+  groupName: string;
+  description?: string | null;
+  rowVersion: number;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface ApiKeyDto {
+  oauthClientId: string;
+  apiKeyId: string;
+  clientId: string;
+  clientName: string;
+  keyName: string;
+  secretPrefix: string;
+  keyPrefix: string;
+  scopes: string[];
+  allowAllFlows: boolean;
+  authorizedFlowIds: string[];
+  enabled: boolean;
+  expiresAt: string | null;
+  description?: string | null;
+  rowVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateApiKeyResponse {
+  apiKey: ApiKeyDto;
+  oauthClientId: string;
+  apiKeyId: string;
+  clientId: string;
+  clientName: string;
+  clientSecret: string;
+  plainKey: string;
+  secretPrefix: string;
+  keyPrefix: string;
+  rowVersion: number;
+}
+
+export interface CronJobDto {
+  flowId: string;
+  flowCode: string;
+  flowName: string;
+  publishedVersion: number;
+  cronExpression: string;
+  timeZone: string;
+  cronEnabled: boolean;
+  concurrencyPolicy: 'skip' | 'queue' | 'parallel' | string;
+  nextFireTime: string | null;
+  lastFireTime: string | null;
+  lastStatus: ExecutionStatus | null;
+  runningExecutions: Array<{
+    executionId: string;
+    traceId: string;
+    startedAt: string;
+    triggerSource: TriggerSource;
+  }>;
+}
+
+export interface AuditLogDto {
+  id: number;
+  entityType: string;
+  entityId: string | null;
+  entityCode: string | null;
+  action: string;
+  beforeSnapshot: unknown | null;
+  detail: unknown | null;
+  operatedAt: string;
+}
+
+export interface RuntimeSettingsDto {
+  defaultErrorTemplate: ErrorTemplateSpec | null;
+  blockPrivateNetworks: boolean;
+  allowedOutboundCidrs: string[];
+  blockedCidrs: string[];
+  maxRedirects: number;
+  updatedAt: string;
+}
+
+export interface AssetReferenceDto {
+  sourceType: 'flow' | 'script_module' | 'connection' | string;
+  sourceId: string;
+  sourceCode: string;
+  sourceName: string;
+  scope: 'draft' | 'published' | string;
+  targetType:
+    | 'connection'
+    | 'connection_action'
+    | 'script_module'
+    | 'js_package'
+    | 'global_var'
+    | string;
+  targetKey: string;
+}
+
+export interface NodeDescriptorDto {
+  type: FlowNodeType;
+  label: string;
+  category: 'entry' | 'data' | 'control' | 'external';
+  categoryLabel: string;
+  description: string;
+  isContainer: boolean;
+  isAnchored: boolean;
+  supportsErrorPolicy: boolean;
+}
+
+export interface DropTarget {
+  parentNodeId: string | 'root';
+  slot: 'root' | 'steps' | 'try' | 'catch' | 'finally' | `branch:${string}`;
+  index: number;
+}
+
+export type DragSource =
+  | { kind: 'palette'; nodeType: FlowNodeType }
+  | { kind: 'canvas'; nodeId: string };
+
+export interface VariableTreeNode {
+  key: string;
+  path: string;
+  label: string;
+  dataType: DataSchemaType;
+  isSecret?: boolean;
+  sourceNodeId?: string;
+  children?: VariableTreeNode[];
+}
+
+export interface ProjectedNodeState {
+  scopePath: string;
+  status: NodeExecutionStatus;
+  durationMs: number | null;
+  attempt: number;
+  totalAttempts: number;
+  latestRecord: ExecutionNodeRecordDto | null;
+  allAttempts: ExecutionNodeRecordDto[];
+}
