@@ -1,0 +1,384 @@
+import { useEffect, useState } from 'react';
+import { Check, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { apiRequest } from '@/app/core/http/client';
+import { Badge } from '@/app/shared/components/ui/badge';
+import { Button } from '@/app/shared/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/app/shared/components/ui/dialog';
+import { Input } from '@/app/shared/components/ui/input';
+import { Label } from '@/app/shared/components/ui/label';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/app/shared/components/ui/table';
+import { toast } from '@/app/shared/lib/toast';
+import type { ApiKeyDto, CreateApiKeyResponse } from '@/app/shared/types/apicenter';
+
+export function ApiKeysPage() {
+  const [keys, setKeys] = useState<ApiKeyDto[]>([]);
+  const [oneTimeSecret, setOneTimeSecret] = useState<{
+    clientName: string;
+    clientId: string;
+    clientSecret: string;
+  } | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [clientName, setClientName] = useState('');
+  const [clientNameError, setClientNameError] = useState<string | null>(null);
+  const [scopes, setScopes] = useState('sso:read, order:read');
+  const [description, setDescription] = useState('');
+
+  const load = async () => {
+    try {
+      const list = await apiRequest<ApiKeyDto[]>('/oauth-clients');
+      setKeys(list);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const copyText = async (key: string, value: string, label?: string) => {
+    await navigator.clipboard.writeText(value);
+    setCopiedField(key);
+    if (label) toast.success(`已复制 ${label}`);
+    setTimeout(() => setCopiedField((cur) => (cur === key ? null : cur)), 1600);
+  };
+
+  const handleCreate = async () => {
+    if (!clientName.trim()) {
+      setClientNameError('请输入客户端名称');
+      return;
+    }
+    setClientNameError(null);
+    try {
+      const created = await apiRequest<CreateApiKeyResponse>('/oauth-clients', {
+        method: 'POST',
+        body: {
+          clientName: clientName.trim(),
+          scopes: scopes
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          allowAllFlows: true,
+          description: description.trim(),
+        },
+      });
+      setOneTimeSecret({
+        clientName: created.clientName,
+        clientId: created.clientId,
+        clientSecret: created.clientSecret || created.plainKey,
+      });
+      setShowCreate(false);
+      setClientName('');
+      setDescription('');
+      toast.success('OAuth2 客户端已创建');
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRotate = async (k: ApiKeyDto) => {
+    try {
+      const rotated = await apiRequest<CreateApiKeyResponse>(
+        `/oauth-clients/${encodeURIComponent(k.oauthClientId)}/rotate`,
+        { method: 'POST' },
+      );
+      setOneTimeSecret({
+        clientName: rotated.clientName,
+        clientId: rotated.clientId,
+        clientSecret: rotated.clientSecret || rotated.plainKey,
+      });
+      toast.success('密钥已轮换');
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleToggle = async (k: ApiKeyDto) => {
+    try {
+      await apiRequest(`/oauth-clients/${encodeURIComponent(k.oauthClientId)}`, {
+        method: 'PUT',
+        ifMatch: k.rowVersion,
+        body: {
+          clientName: k.clientName,
+          scopes: k.scopes,
+          allowAllFlows: k.allowAllFlows,
+          enabled: !k.enabled,
+          expiresAt: k.expiresAt,
+          description: k.description ?? '',
+        },
+      });
+      toast.success(k.enabled ? '客户端已停用' : '客户端已启用');
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDelete = async (k: ApiKeyDto) => {
+    try {
+      await apiRequest(`/oauth-clients/${encodeURIComponent(k.oauthClientId)}`, {
+        method: 'DELETE',
+      });
+      toast.success('客户端已删除');
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div className="flex h-full w-full flex-col bg-card">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
+        <h1 className="text-sm font-semibold text-foreground">OAuth2 客户端 / API 凭证</h1>
+        <Button
+          type="button"
+          onClick={() => {
+            setClientNameError(null);
+            setShowCreate(true);
+          }}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          新建客户端
+        </Button>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-auto">
+        <Table>
+          <TableHeader className="sticky top-0 z-10 bg-muted/80 backdrop-blur-xs">
+            <TableRow>
+              <TableHead className="px-4 text-muted-foreground">客户端名称</TableHead>
+              <TableHead className="px-4 text-muted-foreground">Client ID</TableHead>
+              <TableHead className="px-4 text-muted-foreground">密钥前缀</TableHead>
+              <TableHead className="px-4 text-muted-foreground">Scopes</TableHead>
+              <TableHead className="px-4 text-muted-foreground">状态</TableHead>
+              <TableHead className="px-4 text-right text-muted-foreground">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {keys.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={6} className="px-4 py-12 text-center text-muted-foreground">
+                  暂无 OAuth2 客户端
+                </TableCell>
+              </TableRow>
+            ) : (
+              keys.map((k) => {
+                const prefix = (k.secretPrefix || k.keyPrefix || '').replace(/\.+$/, '');
+                return (
+                  <TableRow key={k.oauthClientId}>
+                    <TableCell className="px-4 py-2.5">
+                      <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                        <KeyRound className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        {k.clientName || k.keyName}
+                      </div>
+                      {k.description && <div className="text-[11px] text-muted-foreground">{k.description}</div>}
+                    </TableCell>
+                    <TableCell className="px-4 py-2.5">
+                      <div className="inline-flex items-center gap-1.5">
+                        <code className="rounded bg-muted px-2 py-0.5 font-mono text-[11.5px] text-foreground">
+                          {k.clientId}
+                        </code>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => copyText(`cid-${k.oauthClientId}`, k.clientId, 'Client ID')}
+                          className="text-muted-foreground hover:text-primary"
+                          title="复制 Client ID"
+                        >
+                          {copiedField === `cid-${k.oauthClientId}` ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-4 py-2.5">
+                      <code className="rounded bg-muted px-2 py-0.5 font-mono text-[11.5px] text-muted-foreground">
+                        {prefix ? `${prefix}••••••••` : '••••••••'}
+                      </code>
+                    </TableCell>
+                    <TableCell className="px-4 py-2.5 font-mono text-[11px] text-primary">
+                      {k.scopes.join(', ') || '-'}
+                    </TableCell>
+                    <TableCell className="px-4 py-2.5">
+                      <button type="button" onClick={() => handleToggle(k)} className="cursor-pointer">
+                        <Badge variant={k.enabled ? 'success' : 'secondary'}>
+                          {k.enabled ? '已启用' : '已停用'}
+                        </Badge>
+                      </button>
+                    </TableCell>
+                    <TableCell className="px-4 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => handleRotate(k)}
+                          title="轮换密钥"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          轮换
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => handleDelete(k)}
+                          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          title="删除客户端"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      <Dialog
+        open={showCreate}
+        onOpenChange={(open) => {
+          setShowCreate(open);
+          if (!open) setClientNameError(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>新建 OAuth2 客户端</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 p-5">
+            <div className="space-y-1">
+              <Label htmlFor="oauth-client-name">客户端名称 *</Label>
+              <Input
+                id="oauth-client-name"
+                autoFocus
+                value={clientName}
+                aria-invalid={Boolean(clientNameError)}
+                onChange={(e) => {
+                  setClientName(e.target.value);
+                  if (clientNameError) setClientNameError(null);
+                }}
+                placeholder="业务门户调用方"
+              />
+              {clientNameError && (
+                <p className="text-[11px] text-destructive">{clientNameError}</p>
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="oauth-client-scopes">Scopes（逗号分隔）</Label>
+              <Input
+                id="oauth-client-scopes"
+                value={scopes}
+                onChange={(e) => setScopes(e.target.value)}
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="oauth-client-desc">备注</Label>
+              <Input
+                id="oauth-client-desc"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
+              取消
+            </Button>
+            <Button type="button" onClick={handleCreate}>
+              确定
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={oneTimeSecret !== null} onOpenChange={(open) => !open && setOneTimeSecret(null)}>
+        <DialogContent className="sm:max-w-lg">
+          {oneTimeSecret && (
+            <>
+              <DialogHeader>
+                <DialogTitle>客户端密钥已生成</DialogTitle>
+                <DialogDescription className="text-xs">
+                  客户端「{oneTimeSecret.clientName}」的 Client Secret 仅展示一次，关闭后无法再次查看，请立即复制保存。
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3 p-5">
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">Client ID</Label>
+                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      {oneTimeSecret.clientId}
+                    </code>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => copyText('once-id', oneTimeSecret.clientId, 'Client ID')}
+                      title="复制 clientId"
+                    >
+                      {copiedField === 'once-id' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">Client Secret</Label>
+                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
+                    <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
+                      {oneTimeSecret.clientSecret}
+                    </code>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => copyText('once-secret', oneTimeSecret.clientSecret, 'Client Secret')}
+                      title="复制 clientSecret"
+                    >
+                      {copiedField === 'once-secret' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+              <DialogFooter>
+                <Button type="button" onClick={() => setOneTimeSecret(null)}>
+                  我已保存
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

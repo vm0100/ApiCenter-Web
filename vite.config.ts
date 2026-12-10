@@ -11,29 +11,22 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
-    proxy: {
-      '/api-center': {
-        target: 'http://localhost:5080',
-        changeOrigin: true,
-      },
-      '/health': {
-        target: 'http://localhost:5080',
-        changeOrigin: true,
-      },
-    },
+    port: 3000,
+    host: '0.0.0.0',
+    allowedHosts: true,
+    hmr: false,
   },
   build: {
-    outDir: '../wwwroot',
+    outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) {
-            return 'vendor-react';
-          }
           if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/@base-ui/') || id.includes('/class-variance-authority/')) {
+            return 'vendor-ui';
+          }
           if (id.includes('/lucide-react/')) {
             return 'vendor-icons';
           }

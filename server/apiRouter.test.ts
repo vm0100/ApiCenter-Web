@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { after, before, describe, it } from 'node:test';
+import express from 'express';
+import { createApiCenterRouter } from './apiRouter.ts';
+import { createInitialStore } from './store.ts';
+
+async function jsonFetch<T>(baseUrl: string, path: string, init?: RequestInit): Promise<{ status: number; body: T }> {
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const body = (await res.json()) as T;
+  return { status: res.status, body };
+}
+
+describe('ApiCenter mock API endpoints', () => {
+  let server: http.Server;
+  let baseUrl = '';
+
+  before(async () => {
+    const app = express();
+    app.use(express.json());
+    const store = createInitialStore();
+    app.use('/api-center/api/v1', createApiCenterRouter(store));
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${address.port}/api-center/api/v1`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  });
+
+  it('serves node descriptors with category and keyword filtering', async () => {
+    const all = await jsonFetch<Array<{ type: string; category: string; label: string }>>(
+      baseUrl,
+      '/node-descriptors',
+    );
+    assert.equal(all.status, 200);
+    assert.equal(all.body.length, 18);
+
+    const byCat = await jsonFetch<Array<{ type: string; category: string }>>(
+      baseUrl,
+      '/node-descriptors?category=data',
+    );
+    assert.equal(byCat.status, 200);
+    assert.ok(byCat.body.length > 0);
+    assert.ok(byCat.body.every((item) => item.category === 'data'));
+
+    const byKw = await jsonFetch<Array<{ type: string }>>(
+      baseUrl,
+      '/node-descriptors?keyword=cache',
+    );
+    assert.equal(byKw.status, 200);
+    assert.ok(byKw.body.some((i) => i.type === 'cache_op'));
+  });
+
+  it('filters connections server-side and paginates results', async () => {
+    const byKw = await jsonFetch<{ items: Array<{ code: string; kind: string }>; total: number }>(
+      baseUrl,
+      '/connections?keyword=redis',
+    );
+    assert.equal(byKw.status, 200);
+    assert.equal(byKw.body.total, 1);
+    assert.equal(byKw.body.items[0].code, 'shared_redis');
+
+    const byKind = await jsonFetch<{ items: Array<{ kind: string }>; total: number }>(
+      baseUrl,
+      '/connections?kind=database',
+    );
+    assert.equal(byKind.status, 200);
+    assert.ok(byKind.body.total >= 1);
+    assert.ok(byKind.body.items.every((c) => c.kind === 'database'));
+
+    const paged = await jsonFetch<{ items: Array<{ code: string }>; total: number; page: number; pageSize: number }>(
+      baseUrl,
+      '/connections?page=1&pageSize=2',
+    );
+    assert.equal(paged.status, 200);
+    assert.equal(paged.body.items.length, 2);
+    assert.equal(paged.body.page, 1);
+    assert.equal(paged.body.pageSize, 2);
+  });
+
+  it('serves built-in redis actions from server and auto-creates built-in actions on POST /connections', async () => {
+    const seededRedisActions = await jsonFetch<
+      Array<{ actionCode: string; actionKind: string; spec: Record<string, unknown> }>
+    >(baseUrl, '/connections/conn_shared_redis/actions');
+    assert.equal(seededRedisActions.status, 200);
+    assert.equal(seededRedisActions.body.length, 5);
+    assert.deepEqual(
+      seededRedisActions.body.map((a) => a.actionCode),
+      ['get', 'set', 'del', 'incr', 'expire'],
+    );
+    assert.ok(seededRedisActions.body.every((a) => a.actionKind === 'redis_op'));
+
+    const createdRedis = await jsonFetch<{ connectionId: string }>(baseUrl, '/connections', {
+      method: 'POST',
+      body: JSON.stringify({
+        code: 'cache_session_test',
+        name: '会话缓存',
+        kind: 'redis',
+        providerType: 'redis',
+        config: { host: '10.0.0.2', port: 6379, db: 0 },
+      }),
+    });
+    assert.equal(createdRedis.status, 201);
+    const createdRedisActions = await jsonFetch<Array<{ actionCode: string }>>(
+      baseUrl,
+      `/connections/${createdRedis.body.connectionId}/actions`,
+    );
+    assert.equal(createdRedisActions.status, 200);
+    assert.equal(createdRedisActions.body.length, 5);
+
+    const createdDb = await jsonFetch<{ connectionId: string }>(baseUrl, '/connections', {
+      method: 'POST',
+      body: JSON.stringify({
+        code: 'analytics_mysql_test',
+        name: '分析库',
+        kind: 'database',
+        providerType: 'mysql',
+        config: { host: '10.0.0.3', port: 3306, database: 'analytics' },
+      }),
+    });
+    assert.equal(createdDb.status, 201);
+    const createdDbActions = await jsonFetch<Array<{ actionCode: string; actionKind: string }>>(
+      baseUrl,
+      `/connections/${createdDb.body.connectionId}/actions`,
+    );
+    assert.equal(createdDbActions.status, 200);
+    assert.equal(createdDbActions.body.length, 2);
+    assert.deepEqual(
+      createdDbActions.body.map((a) => a.actionKind),
+      ['db_query', 'db_execute'],
+    );
+  });
+
+  it('filters script modules, js packages, variables, executions, and audit logs on the server', async () => {
+    const scriptsByGroup = await jsonFetch<{ items: Array<{ groupName?: string; moduleCode: string }>; total: number }>(
+      baseUrl,
+      `/script-modules?groupName=${encodeURIComponent('安全合规')}`,
+    );
+    assert.equal(scriptsByGroup.status, 200);
+    assert.ok(scriptsByGroup.body.total >= 1);
+    assert.ok(scriptsByGroup.body.items.every((m) => m.groupName === '安全合规'));
+
+    const packages = await jsonFetch<Array<{ packageName: string; enabled: boolean }>>(
+      baseUrl,
+      '/js-packages?keyword=dayjs&enabled=true',
+    );
+    assert.equal(packages.status, 200);
+    assert.equal(packages.body.length, 1);
+    assert.equal(packages.body[0].packageName, 'dayjs-lite');
+
+    const vars = await jsonFetch<{ items: Array<{ varKey: string }>; total: number }>(
+      baseUrl,
+      '/variables?keyword=erp',
+    );
+    assert.equal(vars.status, 200);
+    assert.ok(vars.body.total >= 1);
+    assert.ok(vars.body.items.some((v) => v.varKey.toLowerCase().includes('erp')));
+
+    const execs = await jsonFetch<{ items: Array<{ executionId: string; flowId: string }>; total: number }>(
+      baseUrl,
+      '/executions?flowId=flow_order_summary&keyword=exec_demo_001',
+    );
+    assert.equal(execs.status, 200);
+    assert.equal(execs.body.total, 1);
+    assert.equal(execs.body.items[0].executionId, 'exec_demo_001');
+
+    const audits = await jsonFetch<{ items: Array<{ auditId: string }>; page: number; pageSize: number }>(
+      baseUrl,
+      '/audit-logs?page=1&pageSize=2',
+    );
+    assert.equal(audits.status, 200);
+    assert.equal(audits.body.page, 1);
+    assert.equal(audits.body.pageSize, 2);
+    assert.ok(audits.body.items.length <= 2);
+  });
+
+  it('creates, edits, and discards an active flow draft restoring the published version', async () => {
+    const noDraftRes = await jsonFetch<{ code: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/draft',
+      { method: 'DELETE' },
+    );
+    assert.equal(noDraftRes.status, 400);
+    assert.equal(noDraftRes.body.code, 'FLOW_NO_ACTIVE_DRAFT');
+
+    const initialDraftRes = await jsonFetch<{ code: string }>(
+      baseUrl,
+      '/flows/flow_create_ticket/draft',
+      { method: 'DELETE' },
+    );
+    assert.equal(initialDraftRes.status, 400);
+    assert.equal(initialDraftRes.body.code, 'FLOW_CANNOT_DISCARD_INITIAL_DRAFT');
+
+    const started = await jsonFetch<{
+      hasDraftVersion: boolean;
+      rowVersion: number;
+      description: string;
+      draftDsl: { name: string; description?: string };
+    }>(baseUrl, '/flows/flow_order_summary/draft', { method: 'POST' });
+    assert.equal(started.status, 200);
+    assert.equal(started.body.hasDraftVersion, true);
+    const originalDescription = started.body.description;
+
+    const updated = await jsonFetch<{ flow: { description: string; hasDraftVersion: boolean } }>(
+      baseUrl,
+      '/flows/flow_order_summary',
+      {
+        method: 'PUT',
+        headers: { 'If-Match': String(started.body.rowVersion) },
+        body: JSON.stringify({
+          draftDsl: { ...started.body.draftDsl, description: '临时修改测试' },
+          description: '临时修改测试',
+        }),
+      },
+    );
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.flow.description, '临时修改测试');
+
+    const discarded = await jsonFetch<{ hasDraftVersion: boolean; description: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/draft',
+      { method: 'DELETE' },
+    );
+    assert.equal(discarded.status, 200);
+    assert.equal(discarded.body.hasDraftVersion, false);
+    assert.equal(discarded.body.description, originalDescription);
+  });
+
+  it('uses 创建变量/设置变量 labels and resolves declared deps inside script test sandbox', async () => {
+    const descriptors = await jsonFetch<Array<{ type: string; label: string }>>(
+      baseUrl,
+      '/node-descriptors?category=data',
+    );
+    assert.equal(descriptors.status, 200);
+    const declareDesc = descriptors.body.find((d) => d.type === 'var_declare');
+    const assignDesc = descriptors.body.find((d) => d.type === 'var_assign');
+    assert.equal(declareDesc?.label, '创建变量');
+    assert.equal(assignDesc?.label, '设置变量');
+
+    const missingDep = await jsonFetch<{ code: string }>(
+      baseUrl,
+      '/script-modules/mod_order_formatter/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          exportName: 'runWithDep',
+          args: ['13800138000'],
+          codeOverride:
+            "const sig = require('signatureUtils'); module.exports = { runWithDep: (p) => sig.maskPhone(p) };",
+          depsOverride: [],
+        }),
+      },
+    );
+    assert.equal(missingDep.status, 400);
+    assert.equal(missingDep.body.code, 'SCRIPT_EXECUTION_ERROR');
+
+    const withDep = await jsonFetch<{ ok: boolean; result: { masked: string; formatted: string } }>(
+      baseUrl,
+      '/script-modules/mod_order_formatter/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          exportName: 'runWithDep',
+          args: ['13800138000'],
+          codeOverride:
+            "const sig = require('signatureUtils'); const dayjs = require('dayjs'); module.exports = { runWithDep: (p) => ({ masked: sig.maskPhone(p), formatted: dayjs.formatIso('2026-01-01T00:00:00.000Z') }) };",
+          depsOverride: [
+            { type: 'script_module', ref: 'signatureUtils' },
+            { type: 'js_package', ref: 'dayjs-lite', alias: 'dayjs' },
+          ],
+        }),
+      },
+    );
+    assert.equal(withDep.status, 200);
+    assert.equal(withDep.body.ok, true);
+    assert.equal(withDep.body.result.masked, '138****8000');
+    assert.equal(withDep.body.result.formatted, '2026-01-01T00:00:00.000Z');
+  });
+});
