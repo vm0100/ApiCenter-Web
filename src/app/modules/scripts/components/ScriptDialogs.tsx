@@ -5,7 +5,6 @@ import { Button } from '@/app/shared/components/ui/button';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -289,48 +288,46 @@ export function ImportJsPackageDialog({
           </div>
         </DialogHeader>
         <div className="space-y-3 overflow-y-auto p-5">
-          <div className="grid grid-cols-3 gap-2">
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">包名 *</Label>
-              <Input
-                value={form.packageName}
-                aria-invalid={Boolean(errors.packageName)}
-                onChange={(e) => {
-                  setForm((p) => ({ ...p, packageName: e.target.value }));
-                  if (errors.packageName) setErrors((prev) => ({ ...prev, packageName: undefined }));
-                }}
-                placeholder="如 dayjs"
-                className="font-mono"
-              />
-              {errors.packageName && (
-                <p className="text-[11px] text-destructive">{errors.packageName}</p>
-              )}
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">默认别名 *</Label>
-              <Input
-                value={form.defaultAlias}
-                aria-invalid={Boolean(errors.defaultAlias)}
-                onChange={(e) => {
-                  setForm((p) => ({ ...p, defaultAlias: e.target.value }));
-                  if (errors.defaultAlias) setErrors((prev) => ({ ...prev, defaultAlias: undefined }));
-                }}
-                placeholder="dayjs"
-                className="font-mono"
-              />
-              {errors.defaultAlias && (
-                <p className="text-[11px] text-destructive">{errors.defaultAlias}</p>
-              )}
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">版本号</Label>
-              <Input
-                value={form.version}
-                onChange={(e) => setForm((p) => ({ ...p, version: e.target.value }))}
-                placeholder="1.0.0"
-                className="font-mono"
-              />
-            </div>
+          <div className="space-y-1">
+            <Label className="text-[11px] text-muted-foreground">包名 *</Label>
+            <Input
+              value={form.packageName}
+              aria-invalid={Boolean(errors.packageName)}
+              onChange={(e) => {
+                setForm((p) => ({ ...p, packageName: e.target.value }));
+                if (errors.packageName) setErrors((prev) => ({ ...prev, packageName: undefined }));
+              }}
+              placeholder="如 dayjs"
+              className="font-mono"
+            />
+            {errors.packageName && (
+              <p className="text-[11px] text-destructive">{errors.packageName}</p>
+            )}
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[11px] text-muted-foreground">默认别名 *</Label>
+            <Input
+              value={form.defaultAlias}
+              aria-invalid={Boolean(errors.defaultAlias)}
+              onChange={(e) => {
+                setForm((p) => ({ ...p, defaultAlias: e.target.value }));
+                if (errors.defaultAlias) setErrors((prev) => ({ ...prev, defaultAlias: undefined }));
+              }}
+              placeholder="dayjs"
+              className="font-mono"
+            />
+            {errors.defaultAlias && (
+              <p className="text-[11px] text-destructive">{errors.defaultAlias}</p>
+            )}
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[11px] text-muted-foreground">版本号</Label>
+            <Input
+              value={form.version}
+              onChange={(e) => setForm((p) => ({ ...p, version: e.target.value }))}
+              placeholder="1.0.0"
+              className="font-mono"
+            />
           </div>
           <div className="space-y-1">
             <Label className="text-[11px] text-muted-foreground">用途说明</Label>
@@ -420,13 +417,8 @@ export function ReplaceJsPackageDialog({
         {pkg && (
           <>
             <DialogHeader>
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <DialogTitle>更新版本 · {pkg.packageName}</DialogTitle>
-                  <DialogDescription className="mt-0.5 text-[11px]">
-                    当前版本 v{pkg.version}，替换后所有引用该包的脚本将使用新版本代码
-                  </DialogDescription>
-                </div>
+              <div className="flex items-center justify-between gap-2">
+                <DialogTitle>更新版本 · {pkg.packageName}</DialogTitle>
                 <label className="inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
                   <Upload className="h-3 w-3" />
                   上传新 .js 文件
@@ -446,42 +438,40 @@ export function ReplaceJsPackageDialog({
             </DialogHeader>
 
             <div className="space-y-3 overflow-y-auto p-5">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <Label htmlFor="replace-pkg-version">新版本号 *</Label>
-                  <Input
-                    id="replace-pkg-version"
-                    autoFocus
-                    value={form.version}
-                    aria-invalid={Boolean(errors.version)}
-                    onChange={(e) => {
-                      setForm((f) => ({ ...f, version: e.target.value }));
-                      if (errors.version) setErrors((prev) => ({ ...prev, version: undefined }));
-                    }}
-                    placeholder="例如：1.2.0"
-                    className="font-mono"
-                  />
-                  {errors.version && (
-                    <p className="text-[11px] text-destructive">{errors.version}</p>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="replace-pkg-alias">默认别名 *</Label>
-                  <Input
-                    id="replace-pkg-alias"
-                    value={form.defaultAlias}
-                    aria-invalid={Boolean(errors.defaultAlias)}
-                    onChange={(e) => {
-                      setForm((f) => ({ ...f, defaultAlias: e.target.value }));
-                      if (errors.defaultAlias) setErrors((prev) => ({ ...prev, defaultAlias: undefined }));
-                    }}
-                    placeholder="如 dayjs"
-                    className="font-mono"
-                  />
-                  {errors.defaultAlias && (
-                    <p className="text-[11px] text-destructive">{errors.defaultAlias}</p>
-                  )}
-                </div>
+              <div className="space-y-1">
+                <Label htmlFor="replace-pkg-version">新版本号 *</Label>
+                <Input
+                  id="replace-pkg-version"
+                  autoFocus
+                  value={form.version}
+                  aria-invalid={Boolean(errors.version)}
+                  onChange={(e) => {
+                    setForm((f) => ({ ...f, version: e.target.value }));
+                    if (errors.version) setErrors((prev) => ({ ...prev, version: undefined }));
+                  }}
+                  placeholder="例如：1.2.0"
+                  className="font-mono"
+                />
+                {errors.version && (
+                  <p className="text-[11px] text-destructive">{errors.version}</p>
+                )}
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="replace-pkg-alias">默认别名 *</Label>
+                <Input
+                  id="replace-pkg-alias"
+                  value={form.defaultAlias}
+                  aria-invalid={Boolean(errors.defaultAlias)}
+                  onChange={(e) => {
+                    setForm((f) => ({ ...f, defaultAlias: e.target.value }));
+                    if (errors.defaultAlias) setErrors((prev) => ({ ...prev, defaultAlias: undefined }));
+                  }}
+                  placeholder="如 dayjs"
+                  className="font-mono"
+                />
+                {errors.defaultAlias && (
+                  <p className="text-[11px] text-destructive">{errors.defaultAlias}</p>
+                )}
               </div>
               <div className="space-y-1">
                 <Label htmlFor="replace-pkg-desc">说明</Label>
@@ -499,7 +489,8 @@ export function ReplaceJsPackageDialog({
                     setForm((f) => ({ ...f, bundleCode: v }));
                     if (errors.bundleCode) setErrors((prev) => ({ ...prev, bundleCode: undefined }));
                   }}
-                  headerTitle="新版本 Bundle 源码"
+                  headerTitle="源码"
+                  compactHeader
                   language="JavaScript"
                   rows={9}
                 />

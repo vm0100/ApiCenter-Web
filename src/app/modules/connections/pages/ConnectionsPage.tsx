@@ -1,10 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Plus, Search } from 'lucide-react';
+import { Plus, Search, Trash2 } from 'lucide-react';
 import { apiRequest } from '@/app/core/http/client';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/app/shared/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/app/shared/components/ui/dialog';
 import { Input } from '@/app/shared/components/ui/input';
 import { getConnectionEndpoint, getConnectionProviderVisual } from '@/app/shared/lib/connectionVisuals';
 import { toast } from '@/app/shared/lib/toast';
@@ -17,6 +25,8 @@ export function ConnectionsPage() {
   const [connections, setConnections] = useState<ConnectionDto[]>([]);
   const [keyword, setKeyword] = useState('');
   const [showCreateWizard, setShowCreateWizard] = useState(false);
+  const [deletingConn, setDeletingConn] = useState<ConnectionDto | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -35,6 +45,21 @@ export function ConnectionsPage() {
       clearTimeout(timer);
     };
   }, [keyword]);
+
+  const confirmDeleteConnection = async () => {
+    if (!deletingConn) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/connections/${deletingConn.connectionId}`, { method: 'DELETE' });
+      setConnections((prev) => prev.filter((c) => c.connectionId !== deletingConn.connectionId));
+      toast.success(`已删除连接「${deletingConn.name}」`);
+      setDeletingConn(null);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div className="flex h-full w-full flex-col bg-background">
@@ -115,7 +140,20 @@ export function ConnectionsPage() {
                     <Badge variant={healthy ? 'success' : 'secondary'}>
                       {healthy ? '已连接' : '未探活'}
                     </Badge>
-                    <span className="text-muted-foreground">{visual.label}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`删除连接 ${conn.name}`}
+                      title="删除连接"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingConn(conn);
+                      }}
+                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
                   </CardFooter>
                 </Card>
               );
@@ -132,6 +170,37 @@ export function ConnectionsPage() {
           navigate(`/connections/${created.connectionId}`);
         }}
       />
+
+      <Dialog open={deletingConn !== null} onOpenChange={(open) => !open && !deleting && setDeletingConn(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>确认删除连接</DialogTitle>
+            <DialogDescription>
+              确定删除连接「{deletingConn?.name}」吗？此操作不可撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={deleting}
+              onClick={() => setDeletingConn(null)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={deleting}
+              onClick={confirmDeleteConnection}
+            >
+              {deleting ? '删除中...' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

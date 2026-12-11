@@ -241,7 +241,7 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
 
   return (
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
-      <SheetContent side="right" size="xl" className="gap-0 p-0">
+      <SheetContent side="right" size="xl" minWidth={580} className="gap-0 p-0">
         <SheetHeader className="px-6 py-3.5">
           <SheetTitle>新建连接</SheetTitle>
         </SheetHeader>
@@ -324,7 +324,6 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
               description={description}
               onDescriptionChange={setDescription}
               errors={fieldErrors}
-              onChangeType={() => setStep(1)}
             />
           )}
 

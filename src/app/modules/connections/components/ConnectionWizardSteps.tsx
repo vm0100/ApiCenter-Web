@@ -147,7 +147,6 @@ interface WizardBasicStepProps {
   description: string;
   onDescriptionChange: (v: string) => void;
   errors?: Record<string, string>;
-  onChangeType: () => void;
 }
 
 export function WizardBasicStep({
@@ -161,35 +160,11 @@ export function WizardBasicStep({
   description,
   onDescriptionChange,
   errors = {},
-  onChangeType,
 }: WizardBasicStepProps) {
-  const selectedVisual = getConnectionProviderVisual(selectedItem.providerType);
-  const SelectedIcon = selectedVisual.Icon;
-
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="px-8 py-6">
-        <div className="mb-6 flex items-center justify-between rounded-lg border border-border bg-muted/40 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div
-              className={`flex h-9 w-9 shrink-0 flex-col items-center justify-center rounded-lg ${selectedVisual.bgClass}`}
-            >
-              <SelectedIcon className="h-3.5 w-3.5" />
-              <span className="mt-0.5 text-[8px] leading-none font-semibold">
-                {selectedVisual.shortTag}
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-semibold text-foreground">{selectedItem.title}</div>
-              <div className="text-[11px] text-muted-foreground">{selectedItem.description}</div>
-            </div>
-          </div>
-          <Button type="button" variant="link" size="sm" onClick={onChangeType}>
-            更换类型
-          </Button>
-        </div>
-
-        <div className="max-w-lg space-y-4 text-xs">
+      <div className="px-6 py-5">
+        <div className="w-full space-y-4 text-xs">
           <div className="space-y-1.5">
             <Label>
               连接名称 <span className="text-destructive">*</span>
@@ -322,8 +297,8 @@ export function WizardEndpointStep({
 
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="px-8 py-6">
-        <div className="mb-6 flex items-center justify-between rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs">
+      <div className="px-6 py-5">
+        <div className="mb-5 flex items-center justify-between rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs">
           <div className="flex min-w-0 items-center gap-3">
             <div
               className={`flex h-9 w-9 shrink-0 flex-col items-center justify-center rounded-lg ${selectedVisual.bgClass}`}
@@ -345,7 +320,7 @@ export function WizardEndpointStep({
           </Button>
         </div>
 
-        <div className="max-w-lg space-y-4 text-xs">
+        <div className="w-full space-y-4 text-xs">
           {selectedItem.kind === 'http' ? (
             <>
               <div className="space-y-1.5">
@@ -362,24 +337,22 @@ export function WizardEndpointStep({
                 />
                 {errors.baseUrl && <p className="text-[11px] text-destructive">{errors.baseUrl}</p>}
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>认证模式</Label>
-                  <SelectField
-                    value={authType}
-                    onValueChange={(v) => onAuthTypeChange(v as 'bearer' | 'none')}
-                    options={HTTP_AUTH_OPTIONS}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>超时时间 (ms)</Label>
-                  <Input
-                    type="number"
-                    value={timeoutMs}
-                    onChange={(e) => onTimeoutMsChange(Number(e.target.value))}
-                    className="font-mono"
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <Label>认证模式</Label>
+                <SelectField
+                  value={authType}
+                  onValueChange={(v) => onAuthTypeChange(v as 'bearer' | 'none')}
+                  options={HTTP_AUTH_OPTIONS}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>超时时间 (ms)</Label>
+                <Input
+                  type="number"
+                  value={timeoutMs}
+                  onChange={(e) => onTimeoutMsChange(Number(e.target.value))}
+                  className="font-mono"
+                />
               </div>
               {authType === 'bearer' && (
                 <div className="space-y-1.5">
@@ -396,63 +369,59 @@ export function WizardEndpointStep({
             </>
           ) : (
             <>
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2 space-y-1.5">
-                  <Label>
-                    主机地址 <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    autoFocus
-                    aria-invalid={Boolean(errors.host)}
-                    value={host}
-                    onChange={(e) => onHostChange(e.target.value)}
-                    placeholder="db.internal.example"
-                    className="font-mono"
-                  />
-                  {errors.host && <p className="text-[11px] text-destructive">{errors.host}</p>}
-                </div>
-                <div className="space-y-1.5">
-                  <Label>
-                    端口 <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    type="number"
-                    aria-invalid={Boolean(errors.port)}
-                    value={port}
-                    onChange={(e) => onPortChange(Number(e.target.value))}
-                    className="font-mono"
-                  />
-                  {errors.port && <p className="text-[11px] text-destructive">{errors.port}</p>}
-                </div>
+              <div className="space-y-1.5">
+                <Label>
+                  主机地址 <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  autoFocus
+                  aria-invalid={Boolean(errors.host)}
+                  value={host}
+                  onChange={(e) => onHostChange(e.target.value)}
+                  placeholder="db.internal.example"
+                  className="font-mono"
+                />
+                {errors.host && <p className="text-[11px] text-destructive">{errors.host}</p>}
+              </div>
+              <div className="space-y-1.5">
+                <Label>
+                  端口 <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  type="number"
+                  aria-invalid={Boolean(errors.port)}
+                  value={port}
+                  onChange={(e) => onPortChange(Number(e.target.value))}
+                  className="font-mono"
+                />
+                {errors.port && <p className="text-[11px] text-destructive">{errors.port}</p>}
               </div>
 
               {selectedItem.kind === 'database' ? (
                 <>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label>
-                        数据库名称 <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        aria-invalid={Boolean(errors.database)}
-                        value={database}
-                        onChange={(e) => onDatabaseChange(e.target.value)}
-                        className="font-mono"
-                      />
-                      {errors.database && <p className="text-[11px] text-destructive">{errors.database}</p>}
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>
-                        用户名 <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        aria-invalid={Boolean(errors.username)}
-                        value={username}
-                        onChange={(e) => onUsernameChange(e.target.value)}
-                        className="font-mono"
-                      />
-                      {errors.username && <p className="text-[11px] text-destructive">{errors.username}</p>}
-                    </div>
+                  <div className="space-y-1.5">
+                    <Label>
+                      数据库名称 <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      aria-invalid={Boolean(errors.database)}
+                      value={database}
+                      onChange={(e) => onDatabaseChange(e.target.value)}
+                      className="font-mono"
+                    />
+                    {errors.database && <p className="text-[11px] text-destructive">{errors.database}</p>}
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>
+                      用户名 <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      aria-invalid={Boolean(errors.username)}
+                      value={username}
+                      onChange={(e) => onUsernameChange(e.target.value)}
+                      className="font-mono"
+                    />
+                    {errors.username && <p className="text-[11px] text-destructive">{errors.username}</p>}
                   </div>
                   <div className="flex items-center gap-2 pt-1">
                     <Checkbox

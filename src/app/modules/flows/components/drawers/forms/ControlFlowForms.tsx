@@ -221,7 +221,7 @@ export function ForeachForm({
         }
         variables={variables}
       />
-      <div className="grid grid-cols-3 gap-2.5 border-t border-border/70 pt-4">
+      <div className="space-y-3.5 border-t border-border/70 pt-4">
         <div className="space-y-1.5">
           <Label className="text-[11.5px] text-muted-foreground">元素名</Label>
           <Input
@@ -283,7 +283,7 @@ export function WhileForm({
           className="bg-muted/50 font-mono text-indigo-700 focus-visible:bg-card"
         />
       </div>
-      <div className="grid grid-cols-3 gap-2.5 border-t border-border/70 pt-4">
+      <div className="space-y-3.5 border-t border-border/70 pt-4">
         <div className="space-y-1.5">
           <Label className="text-[11.5px] text-muted-foreground">索引名</Label>
           <Input
@@ -429,34 +429,32 @@ export function ThrowErrorForm({
 }: NodeFormBaseProps<Extract<FlowNode, { type: 'throw_error' }>>) {
   return (
     <section className="space-y-4">
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">错误码</Label>
-          <Input
-            value={node.config.errorCode}
-            onChange={(e) =>
-              mutate((d) => {
-                if (d.type === 'throw_error') d.config.errorCode = e.target.value;
-              })
-            }
-            className="font-mono"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">HTTP 状态码</Label>
-          <Input
-            type="number"
-            value={node.config.httpStatusCode}
-            onChange={(e) =>
-              mutate((d) => {
-                if (d.type === 'throw_error') {
-                  d.config.httpStatusCode = Number(e.target.value);
-                }
-              })
-            }
-            className="font-mono tabular-nums"
-          />
-        </div>
+      <div className="space-y-1.5">
+        <Label className="text-[11.5px] text-muted-foreground">错误码</Label>
+        <Input
+          value={node.config.errorCode}
+          onChange={(e) =>
+            mutate((d) => {
+              if (d.type === 'throw_error') d.config.errorCode = e.target.value;
+            })
+          }
+          className="font-mono"
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label className="text-[11.5px] text-muted-foreground">HTTP 状态码</Label>
+        <Input
+          type="number"
+          value={node.config.httpStatusCode}
+          onChange={(e) =>
+            mutate((d) => {
+              if (d.type === 'throw_error') {
+                d.config.httpStatusCode = Number(e.target.value);
+              }
+            })
+          }
+          className="font-mono tabular-nums"
+        />
       </div>
       <ParamMappingEditor
         scriptModules={scriptModules}

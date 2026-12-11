@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Activity, ChevronLeft, Pencil, Plus, Save, Trash2 } from 'lucide-react';
+import { Activity, ChevronLeft, Pencil, Plus, Save } from 'lucide-react';
 import { apiRequest } from '@/app/core/http/client';
 import { ConnectionActionsSection } from '@/app/modules/connections/components/ConnectionActionsSection';
 import { ConnectionServiceSection } from '@/app/modules/connections/components/ConnectionServiceSection';
@@ -146,17 +146,6 @@ export function ConnectionDetailPage() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!conn) return;
-    try {
-      await apiRequest(`/connections/${conn.connectionId}`, { method: 'DELETE' });
-      toast.success('连接已删除');
-      navigate('/connections');
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    }
-  };
-
   const handleSaveHttpApiAction = async (
     payload: HttpApiActionPayload,
     editingActionId: string | null,
@@ -278,10 +267,6 @@ export function ConnectionDetailPage() {
                 >
                   <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
                   修改基础信息
-                </Button>
-                <Button type="button" variant="destructive" onClick={handleDelete}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                  删除
                 </Button>
               </div>
             </div>

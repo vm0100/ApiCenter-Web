@@ -92,6 +92,13 @@ export interface ErrorTemplateSpec {
   bodyTemplate: string;
 }
 
+export interface ApiResponseTemplateSpec {
+  enabled: boolean;
+  httpStatus: number;
+  contentType: string;
+  bodyTemplate: string;
+}
+
 export interface ApiTriggerConfig {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
   path: string;
@@ -876,6 +883,7 @@ export interface AuditLogDto {
 }
 
 export interface RuntimeSettingsDto {
+  defaultApiTemplate: ApiResponseTemplateSpec | null;
   defaultErrorTemplate: ErrorTemplateSpec | null;
   blockPrivateNetworks: boolean;
   allowedOutboundCidrs: string[];

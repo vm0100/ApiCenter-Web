@@ -296,7 +296,12 @@ export function FlowCanvas({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] font-semibold text-foreground">{node.name}</span>
+            <span className="truncate text-[13px] font-semibold text-foreground">
+              {node.name.trim() ||
+                (node.type === 'api_trigger' || node.type === 'cron_trigger'
+                  ? '未命名编排'
+                  : '未命名步骤')}
+            </span>
           </div>
           <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{summarizeNodeSubtitle(node)}</div>
         </div>

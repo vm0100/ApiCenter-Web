@@ -244,28 +244,26 @@ export function VariablesPage() {
               />
               {formErrors.varKey && <p className="text-[11px] text-destructive">{formErrors.varKey}</p>}
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <Label htmlFor="var-type-select">数据类型</Label>
-                <SelectField
-                  id="var-type-select"
-                  value={form.valueType}
-                  onValueChange={(value) => {
-                    setForm((p) => ({ ...p, valueType: value as GlobalVariableDto['valueType'] }));
-                    if (formErrors.value) setFormErrors((p) => ({ ...p, value: undefined }));
-                  }}
-                  options={VALUE_TYPE_OPTIONS}
-                  className="w-full"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="var-group-input">分组</Label>
-                <Input
-                  id="var-group-input"
-                  value={form.groupName}
-                  onChange={(e) => setForm((p) => ({ ...p, groupName: e.target.value }))}
-                />
-              </div>
+            <div className="space-y-1">
+              <Label htmlFor="var-type-select">数据类型</Label>
+              <SelectField
+                id="var-type-select"
+                value={form.valueType}
+                onValueChange={(value) => {
+                  setForm((p) => ({ ...p, valueType: value as GlobalVariableDto['valueType'] }));
+                  if (formErrors.value) setFormErrors((p) => ({ ...p, value: undefined }));
+                }}
+                options={VALUE_TYPE_OPTIONS}
+                className="w-full"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="var-group-input">分组</Label>
+              <Input
+                id="var-group-input"
+                value={form.groupName}
+                onChange={(e) => setForm((p) => ({ ...p, groupName: e.target.value }))}
+              />
             </div>
             <div className="flex items-center gap-2 pt-0.5">
               <Checkbox

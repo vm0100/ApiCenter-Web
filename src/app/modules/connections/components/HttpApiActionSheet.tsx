@@ -311,7 +311,7 @@ export function HttpApiActionSheet({
   return (
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" size="xl" className="gap-0 p-0">
+        <SheetContent side="right" size="xl" minWidth={620} className="gap-0 p-0">
           <SheetHeader className="px-5 py-3.5">
             <SheetTitle>{editingAction ? '编辑 API' : '新增 API'}</SheetTitle>
           </SheetHeader>
@@ -325,64 +325,61 @@ export function HttpApiActionSheet({
               />
               {openSections.basic && (
                 <div className="space-y-3.5 px-1">
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label>
-                        API 名称 <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        value={name}
-                        aria-invalid={Boolean(errors.name)}
-                        onChange={(e) => {
-                          setName(e.target.value);
-                          if (errors.name) setErrors((p) => ({ ...p, name: '' }));
-                        }}
-                        placeholder="例如：获取访问 Token 接口"
-                      />
-                      {errors.name && <p className="text-[11px] text-destructive">{errors.name}</p>}
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label>
-                        动作编码 <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        value={actionCode}
-                        aria-invalid={Boolean(errors.actionCode)}
-                        onChange={(e) => {
-                          setActionCode(e.target.value);
-                          if (errors.actionCode) setErrors((p) => ({ ...p, actionCode: '' }));
-                        }}
-                        placeholder="例如：get_access_token"
-                        className="font-mono"
-                      />
-                      {errors.actionCode && <p className="text-[11px] text-destructive">{errors.actionCode}</p>}
-                    </div>
+                  <div className="space-y-1.5">
+                    <Label>
+                      API 名称 <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      value={name}
+                      aria-invalid={Boolean(errors.name)}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (errors.name) setErrors((p) => ({ ...p, name: '' }));
+                      }}
+                      placeholder="例如：获取访问 Token 接口"
+                    />
+                    {errors.name && <p className="text-[11px] text-destructive">{errors.name}</p>}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                    <div className="space-y-1.5">
-                      <Label>
-                        HTTP Method <span className="text-destructive">*</span>
-                      </Label>
-                      <SelectField value={method} onValueChange={setMethod} options={HTTP_METHOD_OPTIONS} />
-                    </div>
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <Label>
-                        请求路径 <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        value={path}
-                        aria-invalid={Boolean(errors.path)}
-                        onChange={(e) => {
-                          setPath(e.target.value);
-                          if (errors.path) setErrors((p) => ({ ...p, path: '' }));
-                        }}
-                        placeholder="/apiCenter/token"
-                        className="font-mono"
-                      />
-                      {errors.path && <p className="text-[11px] text-destructive">{errors.path}</p>}
-                    </div>
+                  <div className="space-y-1.5">
+                    <Label>
+                      动作编码 <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      value={actionCode}
+                      aria-invalid={Boolean(errors.actionCode)}
+                      onChange={(e) => {
+                        setActionCode(e.target.value);
+                        if (errors.actionCode) setErrors((p) => ({ ...p, actionCode: '' }));
+                      }}
+                      placeholder="例如：get_access_token"
+                      className="font-mono"
+                    />
+                    {errors.actionCode && <p className="text-[11px] text-destructive">{errors.actionCode}</p>}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label>
+                      HTTP Method <span className="text-destructive">*</span>
+                    </Label>
+                    <SelectField value={method} onValueChange={setMethod} options={HTTP_METHOD_OPTIONS} />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label>
+                      请求路径 <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      value={path}
+                      aria-invalid={Boolean(errors.path)}
+                      onChange={(e) => {
+                        setPath(e.target.value);
+                        if (errors.path) setErrors((p) => ({ ...p, path: '' }));
+                      }}
+                      placeholder="/apiCenter/token"
+                      className="font-mono"
+                    />
+                    {errors.path && <p className="text-[11px] text-destructive">{errors.path}</p>}
                   </div>
 
                   <div className="space-y-1.5">

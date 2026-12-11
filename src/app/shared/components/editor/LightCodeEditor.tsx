@@ -54,6 +54,7 @@ interface LightCodeEditorProps {
   headerRight?: ReactNode;
   headerAfterCopy?: ReactNode;
   headerTitle?: string;
+  compactHeader?: boolean;
   readOnly?: boolean;
   completionContext?: EditorCompletionContext;
   onInsertReady?: (insertFn: ((text: string) => void) | null) => void;
@@ -72,6 +73,7 @@ export function LightCodeEditor({
   headerRight,
   headerAfterCopy,
   headerTitle,
+  compactHeader = false,
   readOnly = false,
   completionContext,
   onInsertReady,
@@ -171,14 +173,18 @@ export function LightCodeEditor({
             <span className="truncate font-mono font-medium text-foreground">
               {headerTitle || language}
             </span>
-            <span className="text-border">·</span>
-            <span className="shrink-0 tabular-nums text-muted-foreground">{lineCount} 行</span>
-            {hintLabel && (
+            {!compactHeader && (
               <>
-                <span className="hidden text-border sm:inline">·</span>
-                <span className="hidden shrink-0 text-[10.5px] text-muted-foreground/80 sm:inline">
-                  {hintLabel}
-                </span>
+                <span className="text-border">·</span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">{lineCount} 行</span>
+                {hintLabel && (
+                  <>
+                    <span className="hidden text-border sm:inline">·</span>
+                    <span className="hidden shrink-0 text-[10.5px] text-muted-foreground/80 sm:inline">
+                      {hintLabel}
+                    </span>
+                  </>
+                )}
               </>
             )}
           </div>

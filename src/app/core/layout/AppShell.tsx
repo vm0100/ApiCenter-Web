@@ -51,7 +51,7 @@ const NAV_TREE: NavGroupOrItem[] = [
       { to: '/settings/runtime', label: '参数设置', icon: Wrench },
       { to: '/settings/audit-logs', label: '操作日志', icon: FileText },
       { to: '/variables', label: '全局变量', icon: SlidersHorizontal },
-      { to: '/api-keys', label: '开放 API Key', icon: KeyRound },
+      { to: '/api-keys', label: '客户端', icon: KeyRound },
     ],
   },
 ];
@@ -76,7 +76,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [isInSystemGroup]);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen w-full min-w-[1024px] overflow-hidden bg-background text-foreground">
       <aside
         className={cn(
           'flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-150',

@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/app/shared/components/ui/dialog';
+import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
 import { findAnyNodeInDsl } from '@/app/shared/lib/flowUtils';
@@ -52,6 +53,17 @@ export function FlowVersionsPage() {
   const [rollingBack, setRollingBack] = useState<number | null>(null);
   const [discardingDraft, setDiscardingDraft] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const {
+    width: inspectorWidth,
+    dragging: inspectorDragging,
+    handleResizeStart: startResizeInspector,
+    stepWidth: stepInspectorWidth,
+  } = useResizablePanelWidth({
+    initialWidth: 380,
+    minWidth: 360,
+    maxWidth: 900,
+    viewportMargin: 380,
+  });
 
   const load = async (resetSelection = false) => {
     if (!id) return;
@@ -254,7 +266,7 @@ export function FlowVersionsPage() {
         : '点击已选项取消';
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-card text-foreground">
+    <div className="flex h-screen w-full min-w-[1024px] flex-col overflow-hidden bg-card text-foreground">
       <FlowWorkspaceHeader
         flowId={flow.flowId}
         flowName={flow.name}
@@ -407,7 +419,18 @@ export function FlowVersionsPage() {
                       />
                     </div>
                     {inspectedNode && (
-                      <aside className="flex w-[360px] shrink-0 flex-col border-l border-border bg-card">
+                      <aside
+                        style={{ width: `${inspectorWidth}px`, minWidth: '360px' }}
+                        className="relative flex shrink-0 flex-col border-l border-border bg-card"
+                      >
+                        <LeftResizeHandle
+                          onResizeStart={startResizeInspector}
+                          onStep={stepInspectorWidth}
+                          dragging={inspectorDragging}
+                          currentWidth={inspectorWidth}
+                          minWidth={360}
+                          maxWidth={900}
+                        />
                         <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-muted/30 px-3.5 text-xs">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate font-semibold text-foreground">{inspectedNode.name}</span>

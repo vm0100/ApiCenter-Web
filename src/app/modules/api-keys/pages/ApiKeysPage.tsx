@@ -267,7 +267,7 @@ export function ApiKeysPage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>新建 OAuth2 客户端</DialogTitle>
+            <DialogTitle>新建客户端</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 p-5">
             <div className="space-y-1">

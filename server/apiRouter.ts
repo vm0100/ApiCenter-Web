@@ -35,6 +35,7 @@ import {
   verifySecretHash,
   type ApiCenterStore,
 } from './store.ts';
+import { executeFlowDebug, type DebugExecuteInput } from './flowDebugRunner.ts';
 
 function sendApiError(
   res: Response,
@@ -619,6 +620,23 @@ export function createApiCenterRouter(store: ApiCenterStore): Router {
       detail: { sourceFlowCode: source.code },
     });
     res.status(201).json(toFlowDetail(cloned));
+  });
+
+  router.post('/flows/:id/debug', async (req, res) => {
+    const flow = store.flows.find((f) => f.flowId === req.params.id);
+    if (!flow) {
+      sendApiError(res, 404, 'FLOW_NOT_FOUND', '编排不存在');
+      return;
+    }
+    const incomingDsl = req.body?.dsl as FlowDefinition | undefined;
+    const rawInput = (req.body?.input ?? {}) as DebugExecuteInput;
+    const exec = await executeFlowDebug(store, flow, incomingDsl, rawInput);
+    store.executions.unshift(exec);
+    res.json({
+      executionId: exec.executionId,
+      traceId: exec.traceId,
+      status: exec.status,
+    });
   });
 
   router.get('/flows/:id/export-json', (req, res) => {
@@ -1698,6 +1716,9 @@ export function createApiCenterRouter(store: ApiCenterStore): Router {
 
   router.put('/settings/runtime', (req, res) => {
     const before = structuredClone(store.runtimeSettings);
+    if (req.body?.defaultApiTemplate !== undefined) {
+      store.runtimeSettings.defaultApiTemplate = req.body.defaultApiTemplate;
+    }
     if (req.body?.defaultErrorTemplate !== undefined) {
       store.runtimeSettings.defaultErrorTemplate = req.body.defaultErrorTemplate;
     }

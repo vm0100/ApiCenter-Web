@@ -4,7 +4,6 @@ import { apiRequest } from '@/app/core/http/client';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
-import { Label } from '@/app/shared/components/ui/label';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { ANCHORED_TYPES, collectAvailableVariables } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
@@ -54,9 +53,7 @@ interface NodeConfigDrawerProps {
   onDeleteNode?: (nodeId: string) => void;
   onClose?: () => void;
   readOnly?: boolean;
-  flowName?: string;
-  onChangeFlowName?: (name: string) => void;
-  autoFocusFlowName?: boolean;
+  autoFocusName?: boolean;
 }
 
 export function NodeConfigDrawer({
@@ -72,9 +69,7 @@ export function NodeConfigDrawer({
   onDeleteNode,
   onClose,
   readOnly = false,
-  flowName,
-  onChangeFlowName,
-  autoFocusFlowName = false,
+  autoFocusName = false,
 }: NodeConfigDrawerProps) {
   const [cronPreview, setCronPreview] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState(false);
@@ -136,16 +131,26 @@ export function NodeConfigDrawer({
 
           <div className="min-w-0 flex-1">
             {readOnly ? (
-              <div className="truncate py-0.5 text-sm font-semibold text-foreground">{node.name}</div>
+              <div className="truncate py-0.5 text-sm font-semibold text-foreground">
+                {node.name.trim() ||
+                  (node.type === 'api_trigger' || node.type === 'cron_trigger'
+                    ? '未命名编排'
+                    : '未命名步骤')}
+              </div>
             ) : (
               <Input
+                autoFocus={autoFocusName && !node.name.trim()}
                 value={node.name}
                 onChange={(e) =>
                   mutate((d) => {
                     d.name = e.target.value;
                   })
                 }
-                placeholder="输入步骤名称"
+                placeholder={
+                  node.type === 'api_trigger' || node.type === 'cron_trigger'
+                    ? '输入编排名称'
+                    : '输入步骤名称'
+                }
                 className="-mx-1.5 h-7 w-[calc(100%+0.75rem)] border-transparent bg-transparent px-1.5 text-sm font-semibold text-foreground shadow-none hover:border-border focus-visible:border-ring focus-visible:bg-card"
               />
             )}
@@ -248,23 +253,6 @@ export function NodeConfigDrawer({
       <ScrollArea className="min-h-0 flex-1">
         <div className="px-4 py-4 text-xs">
           <fieldset disabled={readOnly} className="min-w-0 space-y-5 disabled:opacity-95">
-            {(node.type === 'api_trigger' || node.type === 'cron_trigger') && onChangeFlowName && (
-              <section className="border-b border-border/70 pb-4">
-                <div className="flex items-center gap-3">
-                  <Label className="w-16 shrink-0 text-muted-foreground">
-                    编排名称 <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    autoFocus={autoFocusFlowName && !(flowName ?? '').trim()}
-                    value={flowName ?? ''}
-                    onChange={(e) => onChangeFlowName(e.target.value)}
-                    placeholder="输入编排名称（唯一标识）"
-                    className="min-w-0 flex-1"
-                  />
-                </div>
-              </section>
-            )}
-
             {node.type === 'api_trigger' && <ApiTriggerForm {...commonProps} node={node} />}
             {node.type === 'cron_trigger' && (
               <CronTriggerForm {...commonProps} node={node} cronPreview={cronPreview} />

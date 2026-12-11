@@ -291,4 +291,39 @@ describe('ApiCenter mock API endpoints', () => {
     assert.equal(withDep.body.result.masked, '138****8000');
     assert.equal(withDep.body.result.formatted, '2026-01-01T00:00:00.000Z');
   });
+
+  it('executes flow debug run with trigger path/query/header/body params and persists execution trace', async () => {
+    const debugRes = await jsonFetch<{ executionId: string; traceId: string; status: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/debug',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          input: {
+            path: { userId: 'U90001' },
+            query: { limit: 10 },
+            header: { 'X-Debug-Client': 'workbench' },
+          },
+        }),
+      },
+    );
+    assert.equal(debugRes.status, 200);
+    assert.equal(debugRes.body.status, 'succeeded');
+    assert.ok(debugRes.body.executionId);
+
+    const execDetail = await jsonFetch<{
+      triggerSource: string;
+      entryInput: { path: { userId: string }; query: { limit: number }; header: Record<string, string> };
+      response: { statusCode: number; body: { userId: string } };
+      nodes: Array<{ nodeId: string; status: string }>;
+    }>(baseUrl, `/executions/${debugRes.body.executionId}`);
+    assert.equal(execDetail.status, 200);
+    assert.equal(execDetail.body.triggerSource, 'debug');
+    assert.equal(execDetail.body.entryInput.path.userId, 'U90001');
+    assert.equal(execDetail.body.entryInput.query.limit, 10);
+    assert.equal(execDetail.body.entryInput.header['X-Debug-Client'], 'workbench');
+    assert.equal(execDetail.body.response.statusCode, 200);
+    assert.equal(execDetail.body.response.body.userId, 'U90001');
+    assert.ok(execDetail.body.nodes.length >= 4);
+  });
 });

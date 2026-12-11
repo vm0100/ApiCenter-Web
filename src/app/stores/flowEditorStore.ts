@@ -120,11 +120,16 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
 
   loadFlow: (payload) => {
     const dsl = structuredClone(payload.draftDsl);
+    const resolvedName = (payload.name || dsl.name || dsl.trigger.name || '').trim();
+    if (resolvedName) {
+      dsl.name = resolvedName;
+      dsl.trigger.name = resolvedName;
+    }
     set({
       flowId: payload.flowId,
       groupId: payload.groupId,
       flowCode: payload.code,
-      flowName: payload.name,
+      flowName: dsl.name,
       dsl,
       rowVersion: payload.rowVersion,
       latestVersion: payload.latestVersion,
@@ -164,7 +169,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       },
       trigger: {
         id: 'trigger_1',
-        name: 'API 请求',
+        name: '',
         type: 'api_trigger',
         config: {
           method: 'POST',
@@ -212,10 +217,11 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     if (triggerSelected && dsl.triggerType === triggerType) return;
     const next = structuredClone(dsl);
     next.triggerType = triggerType;
+    const preservedName = next.trigger.name || next.name;
     if (triggerType === 'api') {
       next.trigger = {
         id: 'api_trigger_1',
-        name: 'API 请求',
+        name: preservedName,
         type: 'api_trigger',
         config: {
           method: 'POST',
@@ -249,7 +255,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     } else {
       next.trigger = {
         id: 'cron_trigger_1',
-        name: 'Cron 定时触发',
+        name: preservedName,
         type: 'cron_trigger',
         config: {
           cronExpression: '*/15 * * * *',
@@ -351,8 +357,12 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     else target = findNodeById(next.steps, nodeId);
     if (!target) return;
     updater(target);
+    if (next.trigger.id === nodeId) {
+      next.name = target.name;
+    }
     set({
       dsl: next,
+      flowName: next.name,
       past: pushPast(past, dsl),
       future: [],
       selectedNodeId: target.id,
@@ -435,6 +445,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     const prev = past[past.length - 1];
     set({
       dsl: prev,
+      flowName: prev.name,
       triggerSelected: true,
       past: past.slice(0, -1),
       future: [dsl, ...future].slice(0, 50),
@@ -449,6 +460,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     const next = future[0];
     set({
       dsl: next,
+      flowName: next.name,
       triggerSelected: true,
       past: pushPast(past, dsl),
       future: future.slice(1),

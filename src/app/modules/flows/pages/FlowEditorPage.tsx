@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router';
 import {
+  Bug,
   Clock,
   Crosshair,
   Globe,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '@/app/core/http/client';
 import { Button } from '@/app/shared/components/ui/button';
+import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { Separator } from '@/app/shared/components/ui/separator';
 import { toast } from '@/app/shared/lib/toast';
@@ -38,8 +40,10 @@ import type {
   ScriptModuleDto,
   ValidationDiagnostic,
 } from '@/app/shared/types/apicenter';
+import type { FlowDebugPayload } from '@/app/shared/lib/debugParams';
 import { FlowCanvas } from '../components/canvas/FlowCanvas';
 import { NodePalettePanel } from '../components/canvas/NodePalettePanel';
+import { FlowDebugDialog } from '../components/dialogs/FlowDebugDialog';
 import { NodeConfigDrawer } from '../components/drawers/NodeConfigDrawer';
 import { FlowWorkspaceHeader } from '../components/header/FlowWorkspaceHeader';
 
@@ -64,19 +68,6 @@ function flattenFlowNodes(dsl: FlowDetailDto['draftDsl']): Array<{ id: string; n
 
 const DRAWER_WIDTH_STORAGE_KEY = 'apicenter_flow_drawer_width';
 
-function readInitialDrawerWidth(): number {
-  try {
-    const raw = localStorage.getItem(DRAWER_WIDTH_STORAGE_KEY);
-    const parsed = raw ? Number(raw) : NaN;
-    if (Number.isFinite(parsed) && parsed >= 340 && parsed <= 960) {
-      return parsed;
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return 500;
-}
-
 export function FlowEditorPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -85,42 +76,23 @@ export function FlowEditorPage() {
 
   const store = useFlowEditorStore();
   const [rightMode, setRightMode] = useState<RightPanelMode>(null);
-  const [drawerWidth, setDrawerWidth] = useState<number>(readInitialDrawerWidth);
+  const {
+    width: drawerWidth,
+    dragging: drawerDragging,
+    handleResizeStart: startResizeDrawer,
+    stepWidth: stepDrawerWidth,
+  } = useResizablePanelWidth({
+    initialWidth: 500,
+    minWidth: 380,
+    maxWidth: 1080,
+    viewportMargin: 240,
+    storageKey: DRAWER_WIDTH_STORAGE_KEY,
+  });
   const [activeInsertTarget, setActiveInsertTarget] = useState<DropTarget | null>(null);
   const [locatorOpen, setLocatorOpen] = useState(false);
   const [activatingEdit, setActivatingEdit] = useState(false);
-
-  const startResizeDrawer = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = drawerWidth;
-    const prevCursor = document.body.style.cursor;
-    const prevUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-
-    let latestWidth = startWidth;
-    const onMove = (moveEvent: MouseEvent) => {
-      const delta = startX - moveEvent.clientX;
-      const maxAllowed = Math.max(480, Math.min(960, window.innerWidth - 260));
-      latestWidth = Math.max(360, Math.min(maxAllowed, startWidth + delta));
-      setDrawerWidth(latestWidth);
-    };
-    const onUp = () => {
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevUserSelect;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      try {
-        localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(latestWidth));
-      } catch {
-        // Ignore storage errors
-      }
-    };
-
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [debugging, setDebugging] = useState(false);
 
   const [nodeDescriptors, setNodeDescriptors] = useState<NodeDescriptorDto[]>([]);
   const [globalVars, setGlobalVars] = useState<GlobalVariableDto[]>([]);
@@ -270,7 +242,7 @@ export function FlowEditorPage() {
       showToast('err', '请先点击第一个节点选择 HTTP 或 Cron 触发方式');
       return false;
     }
-    if (!store.dsl.name.trim()) {
+    if (!(store.dsl.trigger.name || store.dsl.name).trim()) {
       store.selectNode(store.dsl.trigger.id);
       setRightMode('config');
       showToast('err', '请输入编排名称');
@@ -281,7 +253,7 @@ export function FlowEditorPage() {
 
   const createNewFlowOnServer = async (): Promise<FlowDetailDto | null> => {
     if (!store.dsl) return null;
-    const cleanName = store.dsl.name.trim();
+    const cleanName = (store.dsl.trigger.name || store.dsl.name).trim();
     return apiRequest<FlowDetailDto>('/flows', {
       method: 'POST',
       body: {
@@ -292,6 +264,10 @@ export function FlowEditorPage() {
           ...store.dsl,
           name: cleanName,
           flowCode: cleanName,
+          trigger: {
+            ...store.dsl.trigger,
+            name: cleanName,
+          },
         },
       },
     });
@@ -312,12 +288,20 @@ export function FlowEditorPage() {
         return;
       }
 
+      const cleanName = (store.dsl.trigger.name || store.dsl.name).trim();
       const res = await apiRequest<{ flow: FlowDetailDto; diagnostics: ValidationDiagnostic[] }>(`/flows/${id}`, {
         method: 'PUT',
         ifMatch: store.rowVersion,
         body: {
-          draftDsl: store.dsl,
-          name: store.dsl.name.trim(),
+          draftDsl: {
+            ...store.dsl,
+            name: cleanName,
+            trigger: {
+              ...store.dsl.trigger,
+              name: cleanName,
+            },
+          },
+          name: cleanName,
           description: store.dsl.description,
           tags: store.dsl.tags,
           layoutMode: 'vertical',
@@ -366,6 +350,52 @@ export function FlowEditorPage() {
       }
     } catch (e) {
       showToast('err', e instanceof Error ? e.message : '发布失败');
+    }
+  };
+
+  const handleOpenDebug = () => {
+    if (!store.dsl) return;
+    if (pendingTrigger) {
+      store.selectNode(store.dsl.trigger.id);
+      setRightMode('config');
+      showToast('err', '请先点击第一个节点选择 HTTP 或 Cron 触发方式');
+      return;
+    }
+    setDebugOpen(true);
+  };
+
+  const handleConfirmDebug = async (payload: FlowDebugPayload) => {
+    if (!store.dsl) return;
+    setDebugging(true);
+    try {
+      let targetFlowId = id;
+      if (isNewMode) {
+        if (!ensureReadyToPersist()) {
+          setDebugOpen(false);
+          return;
+        }
+        const created = await createNewFlowOnServer();
+        if (!created) return;
+        targetFlowId = created.flowId;
+        store.loadFlow(created);
+      }
+
+      const res = await apiRequest<{ executionId: string; traceId: string; status: string }>(
+        `/flows/${targetFlowId}/debug`,
+        {
+          method: 'POST',
+          body: {
+            dsl: store.dsl,
+            input: payload,
+          },
+        },
+      );
+      setDebugOpen(false);
+      navigate(`/executions/${res.executionId}`);
+    } catch (e) {
+      showToast('err', e instanceof Error ? e.message : '调试执行失败');
+    } finally {
+      setDebugging(false);
     }
   };
 
@@ -433,10 +463,10 @@ export function FlowEditorPage() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen w-full min-w-[1024px] flex-col overflow-hidden bg-background text-foreground">
       <FlowWorkspaceHeader
         flowId={store.flowId}
-        flowName={store.dsl.name}
+        flowName={store.dsl.trigger.name || store.dsl.name}
         triggerType={store.dsl.triggerType}
         isPublished={store.isPublished}
         hasDraftVersion={store.hasDraftVersion}
@@ -446,10 +476,18 @@ export function FlowEditorPage() {
         pendingTrigger={pendingTrigger}
         rightActions={
           !isEditing ? (
-            <Button type="button" size="sm" disabled={activatingEdit} onClick={handleStartEdit}>
-              <Pencil className="h-3.5 w-3.5" />
-              {activatingEdit ? '准备中...' : '编辑'}
-            </Button>
+            <>
+              {!pendingTrigger && (
+                <Button type="button" variant="outline" size="sm" onClick={handleOpenDebug}>
+                  <Bug className="h-3.5 w-3.5" />
+                  调试
+                </Button>
+              )}
+              <Button type="button" size="sm" disabled={activatingEdit} onClick={handleStartEdit}>
+                <Pencil className="h-3.5 w-3.5" />
+                {activatingEdit ? '准备中...' : '编辑'}
+              </Button>
+            </>
           ) : (
             <>
               <Button
@@ -473,6 +511,12 @@ export function FlowEditorPage() {
                 <Redo2 className="h-3.5 w-3.5" />
               </Button>
               <Separator orientation="vertical" className="mx-0.5 h-4" />
+              {!pendingTrigger && (
+                <Button type="button" variant="outline" size="sm" onClick={handleOpenDebug}>
+                  <Bug className="h-3.5 w-3.5" />
+                  调试
+                </Button>
+              )}
               <Button type="button" variant="outline" size="sm" onClick={handleSave} disabled={store.saving}>
                 <Save className="h-3.5 w-3.5" />
                 {store.saving ? '保存中' : '保存'}
@@ -607,7 +651,18 @@ export function FlowEditorPage() {
         </div>
 
         {isEditing && !pendingTrigger && rightMode === 'palette' && (
-          <aside className="flex h-full w-[340px] shrink-0 flex-col border-l border-border bg-card">
+          <aside
+            style={{ width: `${drawerWidth}px`, minWidth: '380px' }}
+            className="relative flex h-full shrink-0 flex-col border-l border-border bg-card"
+          >
+            <LeftResizeHandle
+              onResizeStart={startResizeDrawer}
+              onStep={stepDrawerWidth}
+              dragging={drawerDragging}
+              currentWidth={drawerWidth}
+              minWidth={380}
+              maxWidth={1080}
+            />
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-muted/40 px-3.5">
               <span className="text-xs font-semibold text-foreground">选择节点</span>
               <Button type="button" variant="ghost" size="icon-xs" onClick={handleCloseRightPanel} title="关闭">
@@ -626,7 +681,18 @@ export function FlowEditorPage() {
         )}
 
         {pendingTrigger && rightMode === 'config' && (
-          <aside className="flex h-full w-[420px] shrink-0 flex-col border-l border-border bg-card">
+          <aside
+            style={{ width: `${drawerWidth}px`, minWidth: '380px' }}
+            className="relative flex h-full shrink-0 flex-col border-l border-border bg-card"
+          >
+            <LeftResizeHandle
+              onResizeStart={startResizeDrawer}
+              onStep={stepDrawerWidth}
+              dragging={drawerDragging}
+              currentWidth={drawerWidth}
+              minWidth={380}
+              maxWidth={1080}
+            />
             <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
               <span className="text-sm font-semibold text-foreground">选择触发方式</span>
               <Button type="button" variant="ghost" size="icon-xs" onClick={handleCloseRightPanel} title="关闭">
@@ -634,10 +700,6 @@ export function FlowEditorPage() {
               </Button>
             </div>
             <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
-              <p className="text-muted-foreground">
-                选择该编排的入口类型，设置完成后即可输入编排名称并继续编排步骤。
-              </p>
-
               <button
                 type="button"
                 onClick={() => store.selectTriggerType('api')}
@@ -679,16 +741,16 @@ export function FlowEditorPage() {
 
         {!pendingTrigger && rightMode === 'config' && selectedNode && (
           <aside
-            style={{ width: `${drawerWidth}px` }}
+            style={{ width: `${drawerWidth}px`, minWidth: '380px' }}
             className="relative flex h-full shrink-0 flex-col border-l border-border bg-card"
           >
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="拖拽调整右侧面板宽度"
-              onMouseDown={startResizeDrawer}
-              title="左右拖拽调整面板宽度"
-              className="absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize transition-colors hover:bg-primary/25 active:bg-primary/40"
+            <LeftResizeHandle
+              onResizeStart={startResizeDrawer}
+              onStep={stepDrawerWidth}
+              dragging={drawerDragging}
+              currentWidth={drawerWidth}
+              minWidth={380}
+              maxWidth={1080}
             />
             <NodeConfigDrawer
               dsl={store.dsl}
@@ -708,15 +770,22 @@ export function FlowEditorPage() {
                 store.deleteNode(nodeId);
                 setRightMode(null);
               }}
-              flowName={store.dsl.name}
-              onChangeFlowName={(nextName) => store.updateDslMeta({ name: nextName })}
-              autoFocusFlowName={isNewMode}
+              autoFocusName={isNewMode && !store.dsl.trigger.name.trim()}
               onClose={handleCloseRightPanel}
               readOnly={!isEditing}
             />
           </aside>
         )}
       </div>
+
+      <FlowDebugDialog
+        open={debugOpen}
+        onOpenChange={setDebugOpen}
+        trigger={store.dsl.trigger}
+        mode="debug"
+        running={debugging}
+        onConfirm={handleConfirmDebug}
+      />
     </div>
   );
 }

@@ -13,6 +13,7 @@ import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
+import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';
 import {
@@ -68,6 +69,17 @@ export function FlowRunsPage() {
   const [detail, setDetail] = useState<ExecutionDetailDto | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [triggering, setTriggering] = useState(false);
+  const {
+    width: inspectorWidth,
+    dragging: inspectorDragging,
+    handleResizeStart: startResizeInspector,
+    stepWidth: stepInspectorWidth,
+  } = useResizablePanelWidth({
+    initialWidth: 420,
+    minWidth: 380,
+    maxWidth: 960,
+    viewportMargin: 420,
+  });
 
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [searchText, setSearchText] = useState('');
@@ -204,7 +216,7 @@ export function FlowRunsPage() {
   const totalMs = Math.max(1, detail?.durationMs ?? 1);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen w-full min-w-[1024px] flex-col overflow-hidden bg-background text-foreground">
       <FlowWorkspaceHeader
         flowId={flow.flowId}
         flowName={flow.name}
@@ -446,7 +458,18 @@ export function FlowRunsPage() {
               </footer>
             </div>
 
-            <aside className="flex w-[420px] shrink-0 flex-col border-l border-border bg-card">
+            <aside
+              style={{ width: `${inspectorWidth}px`, minWidth: '380px' }}
+              className="relative flex shrink-0 flex-col border-l border-border bg-card"
+            >
+              <LeftResizeHandle
+                onResizeStart={startResizeInspector}
+                onStep={stepInspectorWidth}
+                dragging={inspectorDragging}
+                currentWidth={inspectorWidth}
+                minWidth={380}
+                maxWidth={960}
+              />
               <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div className="truncate font-semibold text-foreground">

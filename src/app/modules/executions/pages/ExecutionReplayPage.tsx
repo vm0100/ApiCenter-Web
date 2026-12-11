@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { ArrowLeft, ChevronDown, ChevronUp, Workflow } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, RotateCcw, Workflow } from 'lucide-react';
 import { apiRequest } from '@/app/core/http/client';
 import { FlowCanvas } from '@/app/modules/flows/components/canvas/FlowCanvas';
+import { FlowDebugDialog } from '@/app/modules/flows/components/dialogs/FlowDebugDialog';
 import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
+import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';
 import { Separator } from '@/app/shared/components/ui/separator';
@@ -14,6 +16,7 @@ import {
   indexRecordsByScope,
   projectReplayNodes,
 } from '@/app/shared/lib/flowUtils';
+import type { FlowDebugPayload } from '@/app/shared/lib/debugParams';
 import { toast } from '@/app/shared/lib/toast';
 import type {
   ExecutionDetailDto,
@@ -30,6 +33,19 @@ export function ExecutionReplayPage() {
   const [activeIterations, setActiveIterations] = useState<Record<string, number>>({});
   const [selectedAttemptIdx, setSelectedAttemptIdx] = useState(0);
   const [timelineExpanded, setTimelineExpanded] = useState(true);
+  const [retryOpen, setRetryOpen] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const {
+    width: inspectorWidth,
+    dragging: inspectorDragging,
+    handleResizeStart: startResizeInspector,
+    stepWidth: stepInspectorWidth,
+  } = useResizablePanelWidth({
+    initialWidth: 440,
+    minWidth: 380,
+    maxWidth: 1020,
+    viewportMargin: 280,
+  });
 
   useEffect(() => {
     if (!executionId) return;
@@ -81,10 +97,33 @@ export function ExecutionReplayPage() {
     );
   }
 
+  const handleConfirmRetry = async (payload: FlowDebugPayload) => {
+    if (!detail) return;
+    setRetrying(true);
+    try {
+      const res = await apiRequest<{ executionId: string; traceId: string; status: string }>(
+        `/flows/${detail.flowId}/debug`,
+        {
+          method: 'POST',
+          body: {
+            dsl: detail.flowDsl,
+            input: payload,
+          },
+        },
+      );
+      setRetryOpen(false);
+      navigate(`/executions/${res.executionId}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '重试执行失败');
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const totalMs = Math.max(1, detail.durationMs);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen w-full min-w-[1024px] flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <Button
@@ -115,6 +154,10 @@ export function ExecutionReplayPage() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => setRetryOpen(true)}>
+            <RotateCcw className="h-3.5 w-3.5" />
+            重试
+          </Button>
           <Button size="sm" nativeButton={false} render={<Link to={`/flows/${detail.flowId}/editor`} />}>
             <Workflow className="h-3.5 w-3.5" />
             打开编排画布 ↗
@@ -142,7 +185,18 @@ export function ExecutionReplayPage() {
           />
         </div>
 
-        <aside className="flex w-[440px] shrink-0 flex-col border-l border-border bg-card">
+        <aside
+          style={{ width: `${inspectorWidth}px`, minWidth: '380px' }}
+          className="relative flex shrink-0 flex-col border-l border-border bg-card"
+        >
+          <LeftResizeHandle
+            onResizeStart={startResizeInspector}
+            onStep={stepInspectorWidth}
+            dragging={inspectorDragging}
+            currentWidth={inspectorWidth}
+            minWidth={380}
+            maxWidth={1020}
+          />
           <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="truncate font-semibold text-foreground">
@@ -299,6 +353,16 @@ export function ExecutionReplayPage() {
           </ScrollArea>
         )}
       </footer>
+
+      <FlowDebugDialog
+        open={retryOpen}
+        onOpenChange={setRetryOpen}
+        trigger={detail.flowDsl.trigger}
+        initialEntryInput={detail.entryInput}
+        mode="retry"
+        running={retrying}
+        onConfirm={handleConfirmRetry}
+      />
     </div>
   );
 }

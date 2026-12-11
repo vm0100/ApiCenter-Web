@@ -1,32 +1,97 @@
-import { useEffect, useState } from 'react';
-import { KeyRound, Save, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Braces,
+  KeyRound,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+} from 'lucide-react';
 import { apiRequest, setAdminSecret } from '@/app/core/http/client';
 import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';
+import { SelectField } from '@/app/shared/components/ui/select-field';
 import { Separator } from '@/app/shared/components/ui/separator';
 import { Switch } from '@/app/shared/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
 import { toast } from '@/app/shared/lib/toast';
-import type { RuntimeSettingsDto } from '@/app/shared/types/apicenter';
+import type {
+  ApiResponseTemplateSpec,
+  ErrorTemplateSpec,
+  RuntimeSettingsDto,
+} from '@/app/shared/types/apicenter';
 
-type SettingsTab = 'runtime' | 'secret';
+type SettingsTab = 'runtime' | 'templates' | 'secret';
+type ActiveTemplateKind = 'api' | 'error';
+
+const CONTENT_TYPE_OPTIONS = [
+  { value: 'application/json', label: 'application/json' },
+  { value: 'text/plain', label: 'text/plain' },
+  { value: 'application/xml', label: 'application/xml' },
+];
+
+const DEFAULT_API_TEMPLATE: ApiResponseTemplateSpec = {
+  enabled: true,
+  httpStatus: 200,
+  contentType: 'application/json',
+  bodyTemplate: JSON.stringify(
+    { code: 0, message: 'ok', data: '{{data}}', traceId: '{{traceId}}' },
+    null,
+    2,
+  ),
+};
+
+const DEFAULT_ERROR_TEMPLATE: ErrorTemplateSpec = {
+  enabled: true,
+  forceHttpStatus: null,
+  contentType: 'application/json',
+  bodyTemplate: JSON.stringify(
+    { code: '{{error.code}}', message: '{{error.message}}', traceId: '{{traceId}}' },
+    null,
+    2,
+  ),
+};
+
+const API_TEMPLATE_VARS = ['{{data}}', '{{traceId}}', '{{timestamp}}'];
+const ERROR_TEMPLATE_VARS = ['{{error.code}}', '{{error.message}}', '{{traceId}}', '{{error.status}}'];
+
+function resolveApiTemplate(s: RuntimeSettingsDto): ApiResponseTemplateSpec {
+  return s.defaultApiTemplate ?? DEFAULT_API_TEMPLATE;
+}
+
+function resolveErrorTemplate(s: RuntimeSettingsDto): ErrorTemplateSpec {
+  return s.defaultErrorTemplate ?? DEFAULT_ERROR_TEMPLATE;
+}
 
 export function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('runtime');
+  const [activeTemplate, setActiveTemplate] = useState<ActiveTemplateKind>('api');
   const [settings, setSettings] = useState<RuntimeSettingsDto | null>(null);
   const [newSecret, setNewSecret] = useState('');
   const [confirmSecret, setConfirmSecret] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const [runtimeErrors, setRuntimeErrors] = useState<{ maxRedirects?: string; bodyTemplate?: string }>({});
+  const [runtimeErrors, setRuntimeErrors] = useState<{ maxRedirects?: string }>({});
+  const [templateErrors, setTemplateErrors] = useState<{
+    apiHttpStatus?: string;
+    apiBodyTemplate?: string;
+    errorForceHttpStatus?: string;
+    errorBodyTemplate?: string;
+  }>({});
   const [secretErrors, setSecretErrors] = useState<{ newSecret?: string; confirmSecret?: string }>({});
+
+  const templateInsertRef = useRef<((text: string) => void) | null>(null);
 
   const load = async () => {
     try {
       const s = await apiRequest<RuntimeSettingsDto>('/settings/runtime');
-      setSettings(s);
+      setSettings({
+        ...s,
+        defaultApiTemplate: s.defaultApiTemplate ?? { ...DEFAULT_API_TEMPLATE },
+        defaultErrorTemplate: s.defaultErrorTemplate ?? { ...DEFAULT_ERROR_TEMPLATE },
+      });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -36,19 +101,34 @@ export function SettingsPage() {
     load();
   }, []);
 
+  const persistRuntimeSettings = async (next: RuntimeSettingsDto, okMessage: string) => {
+    setSaving(true);
+    try {
+      await apiRequest('/settings/runtime', {
+        method: 'PUT',
+        body: {
+          defaultApiTemplate: next.defaultApiTemplate,
+          defaultErrorTemplate: next.defaultErrorTemplate,
+          blockPrivateNetworks: next.blockPrivateNetworks,
+          allowedOutboundCidrs: next.allowedOutboundCidrs,
+          blockedCidrs: next.blockedCidrs,
+          maxRedirects: next.maxRedirects,
+        },
+      });
+      toast.success(okMessage);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const saveRuntime = async () => {
     if (!settings) return;
-    const nextErrors: { maxRedirects?: string; bodyTemplate?: string } = {};
+    const nextErrors: { maxRedirects?: string } = {};
     if (Number.isNaN(settings.maxRedirects) || settings.maxRedirects < 0 || settings.maxRedirects > 10) {
       nextErrors.maxRedirects = '最大重定向次数须为 0 至 10 之间的整数';
-    }
-    const tpl = settings.defaultErrorTemplate?.bodyTemplate ?? '';
-    if (tpl.trim()) {
-      try {
-        JSON.parse(tpl);
-      } catch {
-        nextErrors.bodyTemplate = '默认错误响应模板须为合法 JSON 结构';
-      }
     }
     if (Object.keys(nextErrors).length > 0) {
       setRuntimeErrors(nextErrors);
@@ -56,25 +136,57 @@ export function SettingsPage() {
     }
 
     setRuntimeErrors({});
-    setSaving(true);
-    try {
-      await apiRequest('/settings/runtime', {
-        method: 'PUT',
-        body: {
-          defaultErrorTemplate: settings.defaultErrorTemplate,
-          blockPrivateNetworks: settings.blockPrivateNetworks,
-          allowedOutboundCidrs: settings.allowedOutboundCidrs,
-          blockedCidrs: settings.blockedCidrs,
-          maxRedirects: settings.maxRedirects,
-        },
-      });
-      toast.success('参数配置已保存');
-      await load();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
+    await persistRuntimeSettings(settings, '运行与安全配置已保存');
+  };
+
+  const saveTemplates = async () => {
+    if (!settings) return;
+    const apiTpl = resolveApiTemplate(settings);
+    const errTpl = resolveErrorTemplate(settings);
+    const nextErrors: {
+      apiHttpStatus?: string;
+      apiBodyTemplate?: string;
+      errorForceHttpStatus?: string;
+      errorBodyTemplate?: string;
+    } = {};
+
+    if (!Number.isInteger(apiTpl.httpStatus) || apiTpl.httpStatus < 100 || apiTpl.httpStatus > 599) {
+      nextErrors.apiHttpStatus = 'HTTP 状态码须为 100 – 599 的整数';
     }
+    if (apiTpl.contentType.includes('json') && apiTpl.bodyTemplate.trim()) {
+      try {
+        JSON.parse(apiTpl.bodyTemplate);
+      } catch {
+        nextErrors.apiBodyTemplate = 'API 响应模板须为合法 JSON 结构';
+      }
+    }
+
+    if (
+      errTpl.forceHttpStatus !== null &&
+      (!Number.isInteger(errTpl.forceHttpStatus) || errTpl.forceHttpStatus < 100 || errTpl.forceHttpStatus > 599)
+    ) {
+      nextErrors.errorForceHttpStatus = '强制 HTTP 状态码须为 100 – 599 的整数或留空';
+    }
+    if (errTpl.contentType.includes('json') && errTpl.bodyTemplate.trim()) {
+      try {
+        JSON.parse(errTpl.bodyTemplate);
+      } catch {
+        nextErrors.errorBodyTemplate = '错误响应模板须为合法 JSON 结构';
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setTemplateErrors(nextErrors);
+      if (nextErrors.apiHttpStatus || nextErrors.apiBodyTemplate) {
+        setActiveTemplate('api');
+      } else if (nextErrors.errorForceHttpStatus || nextErrors.errorBodyTemplate) {
+        setActiveTemplate('error');
+      }
+      return;
+    }
+
+    setTemplateErrors({});
+    await persistRuntimeSettings(settings, '响应模板已保存');
   };
 
   const updateSecret = async () => {
@@ -109,202 +221,513 @@ export function SettingsPage() {
     }
   };
 
+  const handleHeaderSave = () => {
+    if (activeTab === 'runtime') {
+      void saveRuntime();
+    } else if (activeTab === 'templates') {
+      void saveTemplates();
+    } else {
+      void updateSecret();
+    }
+  };
+
+  const saveDisabled = saving || ((activeTab === 'runtime' || activeTab === 'templates') && !settings);
+  const apiTpl = settings ? resolveApiTemplate(settings) : DEFAULT_API_TEMPLATE;
+  const errTpl = settings ? resolveErrorTemplate(settings) : DEFAULT_ERROR_TEMPLATE;
+
+  const updateApiTemplate = (patch: Partial<ApiResponseTemplateSpec>) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      defaultApiTemplate: {
+        ...resolveApiTemplate(settings),
+        ...patch,
+      },
+    });
+  };
+
+  const updateErrorTemplate = (patch: Partial<ErrorTemplateSpec>) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      defaultErrorTemplate: {
+        ...resolveErrorTemplate(settings),
+        ...patch,
+      },
+    });
+  };
+
+  const isApiFocused = activeTemplate === 'api';
+  const apiHasError = Boolean(templateErrors.apiHttpStatus || templateErrors.apiBodyTemplate);
+  const errorHasError = Boolean(templateErrors.errorForceHttpStatus || templateErrors.errorBodyTemplate);
+
   return (
     <div className="flex h-full w-full flex-col bg-card">
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-5">
         <div className="flex h-full items-center gap-4">
           <h1 className="text-sm font-semibold whitespace-nowrap text-foreground">参数设置</h1>
           <Separator orientation="vertical" className="h-4" />
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as SettingsTab)} className="h-full">
-            <TabsList variant="line" className="h-full gap-5">
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as SettingsTab)}
+            className="h-full justify-center"
+          >
+            <TabsList
+              variant="line"
+              className="gap-5 group-data-[orientation=horizontal]/tabs:h-full"
+            >
               <TabsTrigger value="runtime">运行与安全</TabsTrigger>
+              <TabsTrigger value="templates">模板设置</TabsTrigger>
               <TabsTrigger value="secret">管理密钥</TabsTrigger>
             </TabsList>
           </Tabs>
         </div>
 
-        {activeTab === 'runtime' && settings && (
-          <Button type="button" disabled={saving} onClick={saveRuntime}>
-            <Save className="h-3.5 w-3.5" />
-            {saving ? '保存中...' : '保存配置'}
-          </Button>
-        )}
+        <Button type="button" size="sm" disabled={saveDisabled} onClick={handleHeaderSave}>
+          <Save className="h-3.5 w-3.5" />
+          {saving ? '保存中...' : '保存'}
+        </Button>
       </header>
 
-      {activeTab === 'runtime' ? (
-        !settings ? (
+      {activeTab === 'runtime' &&
+        (!settings ? (
           <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-muted-foreground">
             正在加载配置...
           </div>
         ) : (
-          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-y-auto text-xs lg:grid-cols-12 lg:divide-x lg:divide-y-0 lg:overflow-hidden">
-            <section className="space-y-6 p-6 lg:col-span-5 lg:overflow-y-auto">
-              <div className="flex items-start gap-2.5 border-b border-border/70 pb-4">
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 text-xs">
+            <section className="w-full space-y-5">
+              <div className="flex items-center gap-2.5 border-b border-border/70 pb-3.5">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                   <ShieldCheck className="h-4 w-4" />
                 </div>
+                <h2 className="text-sm font-semibold text-foreground">出站网络与 SSRF 防护</h2>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/20 px-4 py-3">
                 <div>
-                  <h2 className="text-sm font-semibold text-foreground">出站网络与 SSRF 防护</h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    控制流程内 HTTP 请求与连接器探活的出站策略、内网阻断与重定向深度。
+                  <Label htmlFor="ssrf-guard-switch" className="text-xs font-medium text-foreground">
+                    SSRF 防护
+                  </Label>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    开启后自动阻断命中内网保留网段的出站 HTTP 请求
                   </p>
                 </div>
-              </div>
-
-              <div className="space-y-5">
-                <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/20 px-4 py-3">
-                  <div>
-                    <Label htmlFor="ssrf-guard-switch" className="text-xs font-medium text-foreground">
-                      SSRF 防护
-                    </Label>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
-                      开启后自动阻断命中内网保留网段的出站 HTTP 请求
-                    </p>
-                  </div>
-                  <Switch
-                    id="ssrf-guard-switch"
-                    checked={settings.blockPrivateNetworks}
-                    onCheckedChange={(checked) =>
-                      setSettings({
-                        ...settings,
-                        blockPrivateNetworks: Boolean(checked),
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="allowed-cidrs-input" className="text-foreground">
-                    放行 CIDR 白名单
-                  </Label>
-                  <Input
-                    id="allowed-cidrs-input"
-                    value={settings.allowedOutboundCidrs.join(', ')}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        allowedOutboundCidrs: e.target.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                    placeholder="多个网段以逗号分隔，例如 10.0.0.0/8"
-                    className="font-mono"
-                  />
-                  <p className="text-[11px] text-muted-foreground">
-                    白名单优先级高于内网阻断，留空则不额外放行私有网段
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="blocked-cidrs-input" className="text-foreground">
-                    阻断 CIDR 列表
-                  </Label>
-                  <Input
-                    id="blocked-cidrs-input"
-                    value={settings.blockedCidrs.join(', ')}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        blockedCidrs: e.target.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                    placeholder="逗号分隔"
-                    className="font-mono"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="max-redirects-input" className="text-foreground">
-                    最大重定向次数
-                  </Label>
-                  <Input
-                    id="max-redirects-input"
-                    type="number"
-                    min={0}
-                    max={10}
-                    aria-invalid={Boolean(runtimeErrors.maxRedirects)}
-                    value={settings.maxRedirects}
-                    onChange={(e) => {
-                      setSettings({
-                        ...settings,
-                        maxRedirects: Number(e.target.value),
-                      });
-                      if (runtimeErrors.maxRedirects) {
-                        setRuntimeErrors((p) => ({ ...p, maxRedirects: undefined }));
-                      }
-                    }}
-                    className="w-36 font-mono tabular-nums"
-                  />
-                  {runtimeErrors.maxRedirects ? (
-                    <p className="text-[11px] text-destructive">{runtimeErrors.maxRedirects}</p>
-                  ) : (
-                    <p className="text-[11px] text-muted-foreground">允许范围 0 – 10，设为 0 表示禁止 3xx 跳转</p>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            <section className="flex min-h-[360px] flex-col p-6 lg:col-span-7 lg:min-h-0">
-              <div className="mb-3 shrink-0">
-                <h2 className="text-sm font-semibold text-foreground">默认错误响应模板</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  当服务编排未显式捕获异常时，运行时将按以下 JSON 模板返回统一错误报文（支持{' '}
-                  <span className="font-mono text-foreground">{'{{error.code}}'}</span>、
-                  <span className="font-mono text-foreground">{'{{error.message}}'}</span>、
-                  <span className="font-mono text-foreground">{'{{traceId}}'}</span> 变量）。
-                </p>
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-                <LightCodeEditor
-                  value={settings.defaultErrorTemplate?.bodyTemplate ?? ''}
-                  onChange={(val) => {
+                <Switch
+                  id="ssrf-guard-switch"
+                  checked={settings.blockPrivateNetworks}
+                  onCheckedChange={(checked) =>
                     setSettings({
                       ...settings,
-                      defaultErrorTemplate: {
-                        enabled: settings.defaultErrorTemplate?.enabled ?? true,
-                        forceHttpStatus: settings.defaultErrorTemplate?.forceHttpStatus ?? null,
-                        contentType: settings.defaultErrorTemplate?.contentType ?? 'application/json',
-                        bodyTemplate: val,
-                      },
+                      blockPrivateNetworks: Boolean(checked),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="allowed-cidrs-input" className="text-foreground">
+                  放行 CIDR 白名单
+                </Label>
+                <Input
+                  id="allowed-cidrs-input"
+                  value={settings.allowedOutboundCidrs.join(', ')}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      allowedOutboundCidrs: e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  placeholder="多个网段以逗号分隔，例如 10.0.0.0/8"
+                  className="font-mono"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  白名单优先级高于内网阻断，留空则不额外放行私有网段
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="blocked-cidrs-input" className="text-foreground">
+                  阻断 CIDR 列表
+                </Label>
+                <Input
+                  id="blocked-cidrs-input"
+                  value={settings.blockedCidrs.join(', ')}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      blockedCidrs: e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  placeholder="逗号分隔"
+                  className="font-mono"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="max-redirects-input" className="text-foreground">
+                  最大重定向次数
+                </Label>
+                <Input
+                  id="max-redirects-input"
+                  type="number"
+                  min={0}
+                  max={10}
+                  aria-invalid={Boolean(runtimeErrors.maxRedirects)}
+                  value={settings.maxRedirects}
+                  onChange={(e) => {
+                    setSettings({
+                      ...settings,
+                      maxRedirects: Number(e.target.value),
                     });
-                    if (runtimeErrors.bodyTemplate) {
-                      setRuntimeErrors((p) => ({ ...p, bodyTemplate: undefined }));
+                    if (runtimeErrors.maxRedirects) {
+                      setRuntimeErrors((p) => ({ ...p, maxRedirects: undefined }));
                     }
                   }}
-                  headerTitle="defaultErrorTemplate.json"
-                  language="JSON"
-                  fillHeight
-                  className={runtimeErrors.bodyTemplate ? 'border-destructive' : undefined}
+                  className="font-mono tabular-nums"
                 />
-                {runtimeErrors.bodyTemplate && (
-                  <p className="shrink-0 text-[11px] text-destructive">{runtimeErrors.bodyTemplate}</p>
+                {runtimeErrors.maxRedirects ? (
+                  <p className="text-[11px] text-destructive">{runtimeErrors.maxRedirects}</p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">允许范围 0 – 10，设为 0 表示禁止 3xx 跳转</p>
                 )}
               </div>
             </section>
           </div>
-        )
-      ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-y-auto text-xs lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-          <section className="space-y-5 p-6 lg:col-span-5">
-            <div className="flex items-start gap-2.5 border-b border-border/70 pb-4">
+        ))}
+
+      {activeTab === 'templates' &&
+        (!settings ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-muted-foreground">
+            正在加载配置...
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-6 py-5 text-xs">
+            <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={isApiFocused}
+                onClick={() => setActiveTemplate('api')}
+                className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-colors ${
+                  isApiFocused
+                    ? 'border-primary bg-primary/[0.04] ring-1 ring-primary/20'
+                    : 'border-border bg-card hover:border-border/80 hover:bg-muted/30'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                    <Braces className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold text-foreground">API 响应模板</span>
+                      {apiHasError && <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden />}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                      HTTP {apiTpl.httpStatus} · {apiTpl.contentType}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${
+                    apiTpl.enabled ? 'text-emerald-600' : 'text-muted-foreground'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      apiTpl.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/50'
+                    }`}
+                  />
+                  {apiTpl.enabled ? '已启用' : '已停用'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={!isApiFocused}
+                onClick={() => setActiveTemplate('error')}
+                className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-colors ${
+                  !isApiFocused
+                    ? 'border-primary bg-primary/[0.04] ring-1 ring-primary/20'
+                    : 'border-border bg-card hover:border-border/80 hover:bg-muted/30'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-600">
+                    <AlertTriangle className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold text-foreground">错误响应模板</span>
+                      {errorHasError && <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden />}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {errTpl.forceHttpStatus ? `HTTP ${errTpl.forceHttpStatus}` : '透传异常状态码'} · {errTpl.contentType}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${
+                    errTpl.enabled ? 'text-emerald-600' : 'text-muted-foreground'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      errTpl.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/50'
+                    }`}
+                  />
+                  {errTpl.enabled ? '已启用' : '已停用'}
+                </span>
+              </button>
+            </div>
+
+            {isApiFocused ? (
+              <section className="flex min-h-0 flex-1 flex-col gap-3">
+                <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 rounded-lg border border-border bg-muted/20 px-4 py-3">
+                  <div className="flex flex-wrap items-end gap-4">
+                    <div className="flex h-8 items-center gap-2">
+                      <Switch
+                        id="api-template-enabled"
+                        checked={apiTpl.enabled}
+                        onCheckedChange={(checked) => updateApiTemplate({ enabled: Boolean(checked) })}
+                      />
+                      <Label htmlFor="api-template-enabled" className="text-xs font-medium text-foreground">
+                        启用 API 响应模板
+                      </Label>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="api-template-status" className="text-[11px] text-muted-foreground">
+                        默认 HTTP 状态码
+                      </Label>
+                      <Input
+                        id="api-template-status"
+                        type="number"
+                        min={100}
+                        max={599}
+                        aria-invalid={Boolean(templateErrors.apiHttpStatus)}
+                        value={apiTpl.httpStatus}
+                        onChange={(e) => {
+                          updateApiTemplate({ httpStatus: Number(e.target.value) });
+                          if (templateErrors.apiHttpStatus) {
+                            setTemplateErrors((p) => ({ ...p, apiHttpStatus: undefined }));
+                          }
+                        }}
+                        className="h-8 w-28 font-mono tabular-nums"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="api-template-ct" className="text-[11px] text-muted-foreground">
+                        Content-Type
+                      </Label>
+                      <SelectField
+                        id="api-template-ct"
+                        size="sm"
+                        value={apiTpl.contentType}
+                        onValueChange={(v) => updateApiTemplate({ contentType: v })}
+                        options={CONTENT_TYPE_OPTIONS}
+                        className="w-44 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground">插入变量：</span>
+                    {API_TEMPLATE_VARS.map((token) => (
+                      <button
+                        key={token}
+                        type="button"
+                        onClick={() => templateInsertRef.current?.(token)}
+                        className="cursor-pointer rounded border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+                      >
+                        {token}
+                      </button>
+                    ))}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        updateApiTemplate({ ...DEFAULT_API_TEMPLATE });
+                        setTemplateErrors((p) => ({
+                          ...p,
+                          apiHttpStatus: undefined,
+                          apiBodyTemplate: undefined,
+                        }));
+                      }}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      恢复默认
+                    </Button>
+                  </div>
+                </div>
+
+                {templateErrors.apiHttpStatus && (
+                  <p className="shrink-0 text-[11px] text-destructive">{templateErrors.apiHttpStatus}</p>
+                )}
+
+                <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+                  <LightCodeEditor
+                    key="tpl-editor-api"
+                    value={apiTpl.bodyTemplate}
+                    onChange={(val) => {
+                      updateApiTemplate({ bodyTemplate: val });
+                      if (templateErrors.apiBodyTemplate) {
+                        setTemplateErrors((p) => ({ ...p, apiBodyTemplate: undefined }));
+                      }
+                    }}
+                    onInsertReady={(fn) => {
+                      templateInsertRef.current = fn;
+                    }}
+                    headerTitle="API 响应模板"
+                    compactHeader
+                    language={apiTpl.contentType.includes('json') ? 'JSON' : 'Text'}
+                    fillHeight
+                    className={templateErrors.apiBodyTemplate ? 'border-destructive' : undefined}
+                  />
+                  {templateErrors.apiBodyTemplate && (
+                    <p className="shrink-0 text-[11px] text-destructive">{templateErrors.apiBodyTemplate}</p>
+                  )}
+                </div>
+              </section>
+            ) : (
+              <section className="flex min-h-0 flex-1 flex-col gap-3">
+                <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 rounded-lg border border-border bg-muted/20 px-4 py-3">
+                  <div className="flex flex-wrap items-end gap-4">
+                    <div className="flex h-8 items-center gap-2">
+                      <Switch
+                        id="error-template-enabled"
+                        checked={errTpl.enabled}
+                        onCheckedChange={(checked) => updateErrorTemplate({ enabled: Boolean(checked) })}
+                      />
+                      <Label htmlFor="error-template-enabled" className="text-xs font-medium text-foreground">
+                        启用错误响应模板
+                      </Label>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="error-template-status" className="text-[11px] text-muted-foreground">
+                        强制 HTTP 状态码
+                      </Label>
+                      <Input
+                        id="error-template-status"
+                        type="number"
+                        min={100}
+                        max={599}
+                        aria-invalid={Boolean(templateErrors.errorForceHttpStatus)}
+                        value={errTpl.forceHttpStatus ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          updateErrorTemplate({
+                            forceHttpStatus: raw === '' ? null : Number(raw),
+                          });
+                          if (templateErrors.errorForceHttpStatus) {
+                            setTemplateErrors((p) => ({ ...p, errorForceHttpStatus: undefined }));
+                          }
+                        }}
+                        placeholder="留空透传异常码"
+                        className="h-8 w-36 font-mono tabular-nums"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="error-template-ct" className="text-[11px] text-muted-foreground">
+                        Content-Type
+                      </Label>
+                      <SelectField
+                        id="error-template-ct"
+                        size="sm"
+                        value={errTpl.contentType}
+                        onValueChange={(v) => updateErrorTemplate({ contentType: v })}
+                        options={CONTENT_TYPE_OPTIONS}
+                        className="w-44 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground">插入变量：</span>
+                    {ERROR_TEMPLATE_VARS.map((token) => (
+                      <button
+                        key={token}
+                        type="button"
+                        onClick={() => templateInsertRef.current?.(token)}
+                        className="cursor-pointer rounded border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+                      >
+                        {token}
+                      </button>
+                    ))}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        updateErrorTemplate({ ...DEFAULT_ERROR_TEMPLATE });
+                        setTemplateErrors((p) => ({
+                          ...p,
+                          errorForceHttpStatus: undefined,
+                          errorBodyTemplate: undefined,
+                        }));
+                      }}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      恢复默认
+                    </Button>
+                  </div>
+                </div>
+
+                {templateErrors.errorForceHttpStatus && (
+                  <p className="shrink-0 text-[11px] text-destructive">{templateErrors.errorForceHttpStatus}</p>
+                )}
+
+                <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+                  <LightCodeEditor
+                    key="tpl-editor-error"
+                    value={errTpl.bodyTemplate}
+                    onChange={(val) => {
+                      updateErrorTemplate({ bodyTemplate: val });
+                      if (templateErrors.errorBodyTemplate) {
+                        setTemplateErrors((p) => ({ ...p, errorBodyTemplate: undefined }));
+                      }
+                    }}
+                    onInsertReady={(fn) => {
+                      templateInsertRef.current = fn;
+                    }}
+                    headerTitle="错误响应模板"
+                    compactHeader
+                    language={errTpl.contentType.includes('json') ? 'JSON' : 'Text'}
+                    fillHeight
+                    className={templateErrors.errorBodyTemplate ? 'border-destructive' : undefined}
+                  />
+                  {templateErrors.errorBodyTemplate && (
+                    <p className="shrink-0 text-[11px] text-destructive">{templateErrors.errorBodyTemplate}</p>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        ))}
+
+      {activeTab === 'secret' && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 text-xs">
+          <section className="w-full space-y-5">
+            <div className="flex items-center gap-2.5 border-b border-border/70 pb-3.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <KeyRound className="h-4 w-4" />
               </div>
-              <div>
-                <h2 className="text-sm font-semibold text-foreground">控制面管理密钥</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  用于保护编排发布、连接配置、脚本库与全局变量等管理接口（请求头{' '}
-                  <span className="font-mono text-foreground">X-Admin-Secret</span>）。
-                </p>
-              </div>
+              <h2 className="text-sm font-semibold text-foreground">控制面管理密钥</h2>
             </div>
 
-            <div className="space-y-4">
+            <div className="space-y-5">
               <div className="space-y-1.5">
                 <Label htmlFor="new-admin-secret" className="text-foreground">
                   新管理密钥 <span className="text-destructive">*</span>
@@ -347,32 +770,7 @@ export function SettingsPage() {
                   <p className="text-[11px] text-destructive">{secretErrors.confirmSecret}</p>
                 )}
               </div>
-
-              <div className="pt-1">
-                <Button type="button" onClick={updateSecret} disabled={saving}>
-                  <Save className="h-3.5 w-3.5" />
-                  {saving ? '更新中...' : '更新管理密钥'}
-                </Button>
-              </div>
             </div>
-          </section>
-
-          <section className="space-y-4 bg-muted/20 p-6 lg:col-span-7">
-            <h3 className="text-xs font-semibold text-foreground">安全与轮换说明</h3>
-            <ul className="space-y-2.5 text-xs leading-relaxed text-muted-foreground">
-              <li className="rounded-lg border border-border bg-card px-4 py-3">
-                <span className="font-medium text-foreground">即时生效：</span>
-                更新成功后，当前浏览器会话会自动写入最新密钥，其他已登录终端在下次调用管理接口时需重新输入新密钥解锁。
-              </li>
-              <li className="rounded-lg border border-border bg-card px-4 py-3">
-                <span className="font-medium text-foreground">与开放 API Key 隔离：</span>
-                管理密钥仅用于控制台管理面接口（<span className="font-mono text-foreground">/api/v1/admin/*</span>），不影响数据面开放 API Key 的调用鉴权。
-              </li>
-              <li className="rounded-lg border border-border bg-card px-4 py-3">
-                <span className="font-medium text-foreground">定期轮换建议：</span>
-                当团队成员权限变更或密钥泄露风险发生时，建议立即轮换长度不少于 12 位的随机密钥。
-              </li>
-            </ul>
           </section>
         </div>
       )}

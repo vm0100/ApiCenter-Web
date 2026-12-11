@@ -46,7 +46,7 @@ export function ConnectionServiceSection({
         </button>
 
         {secAddrOpen && (
-          <div className="grid grid-cols-1 gap-x-8 gap-y-4 px-3.5 py-4 md:grid-cols-2">
+          <div className="space-y-4 px-3.5 py-4">
             {Object.entries(draftConfig).map(([k, v]) => {
               const label = CONFIG_FIELD_LABELS[k] || k;
               return (
@@ -140,7 +140,7 @@ export function ConnectionServiceSection({
                       )}
                     </div>
                   ) : patch.mode === 'set' ? (
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       <Input
                         size="sm"
                         type="password"
@@ -152,7 +152,7 @@ export function ConnectionServiceSection({
                           }))
                         }
                         placeholder="输入新凭证值"
-                        className="w-64 font-mono"
+                        className="min-w-0 flex-1 font-mono"
                       />
                       <Button
                         type="button"

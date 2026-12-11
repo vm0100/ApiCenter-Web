@@ -508,34 +508,32 @@ export function CronTriggerForm({
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">时区</Label>
-          <Input
-            value={node.config.timeZone}
-            onChange={(e) =>
-              mutate((d) => {
-                if (d.type === 'cron_trigger') d.config.timeZone = e.target.value;
-              })
-            }
-            className="font-mono"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">重叠触发策略</Label>
-          <SelectField
-            value={node.config.concurrencyPolicy}
-            disabled={readOnly}
-            onValueChange={(next) =>
-              mutate((d) => {
-                if (d.type === 'cron_trigger') {
-                  d.config.concurrencyPolicy = next as typeof d.config.concurrencyPolicy;
-                }
-              })
-            }
-            options={CRON_CONCURRENCY_OPTIONS}
-          />
-        </div>
+      <div className="space-y-1.5">
+        <Label className="text-[11.5px] text-muted-foreground">时区</Label>
+        <Input
+          value={node.config.timeZone}
+          onChange={(e) =>
+            mutate((d) => {
+              if (d.type === 'cron_trigger') d.config.timeZone = e.target.value;
+            })
+          }
+          className="font-mono"
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label className="text-[11.5px] text-muted-foreground">重叠触发策略</Label>
+        <SelectField
+          value={node.config.concurrencyPolicy}
+          disabled={readOnly}
+          onValueChange={(next) =>
+            mutate((d) => {
+              if (d.type === 'cron_trigger') {
+                d.config.concurrencyPolicy = next as typeof d.config.concurrencyPolicy;
+              }
+            })
+          }
+          options={CRON_CONCURRENCY_OPTIONS}
+        />
       </div>
     </section>
   );
@@ -550,32 +548,30 @@ export function ApiResponseForm({
 }: NodeFormBaseProps<Extract<FlowNode, { type: 'api_response' }>>) {
   return (
     <section className="space-y-4">
-      <div className="grid grid-cols-2 gap-3">
-        <ParamMappingEditor
-          scriptModules={scriptModules}
-          jsPackages={jsPackages}
-          label="HTTP 状态码"
-          value={node.config.statusCode}
-          onChange={(v) =>
+      <ParamMappingEditor
+        scriptModules={scriptModules}
+        jsPackages={jsPackages}
+        label="HTTP 状态码"
+        value={node.config.statusCode}
+        onChange={(v) =>
+          mutate((d) => {
+            if (d.type === 'api_response') d.config.statusCode = v;
+          })
+        }
+        variables={variables}
+        compact
+      />
+      <div className="space-y-1.5">
+        <Label className="text-[11.5px] text-muted-foreground">内容类型</Label>
+        <Input
+          value={node.config.contentType}
+          onChange={(e) =>
             mutate((d) => {
-              if (d.type === 'api_response') d.config.statusCode = v;
+              if (d.type === 'api_response') d.config.contentType = e.target.value;
             })
           }
-          variables={variables}
-          compact
+          className="font-mono"
         />
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">内容类型</Label>
-          <Input
-            value={node.config.contentType}
-            onChange={(e) =>
-              mutate((d) => {
-                if (d.type === 'api_response') d.config.contentType = e.target.value;
-              })
-            }
-            className="font-mono"
-          />
-        </div>
       </div>
       <div className="border-t border-border/70 pt-4">
         <ParamMappingEditor

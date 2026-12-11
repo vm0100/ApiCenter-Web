@@ -82,6 +82,16 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  html,
+  body {
+    overflow-x: auto;
+  }
+
+  body,
+  #root {
+    min-width: 1024px;
+  }
+
   code,
   pre,
   .font-mono {

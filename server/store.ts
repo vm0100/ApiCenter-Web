@@ -2109,6 +2109,16 @@ module.exports = { formatOrderSummary };`;
     ],
     executions: [exec1, exec2],
     runtimeSettings: {
+      defaultApiTemplate: {
+        enabled: true,
+        httpStatus: 200,
+        contentType: 'application/json',
+        bodyTemplate: JSON.stringify(
+          { code: 0, message: 'ok', data: '{{data}}', traceId: '{{traceId}}' },
+          null,
+          2,
+        ),
+      },
       defaultErrorTemplate: {
         enabled: true,
         forceHttpStatus: null,
