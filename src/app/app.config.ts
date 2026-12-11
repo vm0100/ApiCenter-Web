@@ -1,31 +1,12 @@
-import { environment } from '@/environments/environment';
+const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | boolean | undefined> }).env;
 
-export interface AppConfig {
-  readonly appName: string;
-  readonly appSubtitle: string;
-  readonly defaultRoute: string;
-  readonly apiBasePrefix: string;
-  readonly defaultPageSize: number;
-  readonly maxPageSize: number;
-  readonly editor: {
-    readonly themeName: 'apicenter-light';
-    readonly fontSize: number;
-    readonly lineHeight: number;
-    readonly tabSize: number;
-  };
-}
-
-export const appConfig: AppConfig = {
-  appName: environment.appTitle,
-  appSubtitle: '低代码接口与任务编排平台',
+export const appConfig = {
+  appName: typeof metaEnv?.VITE_APP_TITLE === 'string' && metaEnv.VITE_APP_TITLE
+    ? metaEnv.VITE_APP_TITLE
+    : 'ApiCenter',
   defaultRoute: '/flows',
-  apiBasePrefix: environment.apiBasePrefix,
-  defaultPageSize: environment.defaultPageSize,
-  maxPageSize: environment.maxPageSize,
-  editor: {
-    themeName: 'apicenter-light',
-    fontSize: 12,
-    lineHeight: 20,
-    tabSize: 2,
-  },
-};
+  apiBasePrefix:
+    typeof metaEnv?.VITE_API_BASE_PREFIX === 'string' && metaEnv.VITE_API_BASE_PREFIX
+      ? metaEnv.VITE_API_BASE_PREFIX
+      : '/api-center/api/v1',
+} as const;

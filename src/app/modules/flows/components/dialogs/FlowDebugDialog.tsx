@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bug,
@@ -84,22 +84,23 @@ const BODY_MODE_OPTIONS: Array<{ value: DebugBodyEditorMode; label: string }> = 
   { value: 'text', label: '文本框' },
 ];
 
-export function FlowDebugDialog({
-  open,
+function FlowDebugDialogBody({
   onOpenChange,
   trigger,
   initialEntryInput,
   mode = 'debug',
   running = false,
   onConfirm,
-}: FlowDebugDialogProps) {
+}: Omit<FlowDebugDialogProps, 'open'>) {
   const [draft, setDraft] = useState<FlowDebugDraft>(() =>
     buildInitialDebugDraft(trigger, initialEntryInput),
   );
-  const [pathErrors, setPathErrors] = useState<Record<string, string>>({});
-  const [queryErrors, setQueryErrors] = useState<Record<string, string>>({});
-  const [headerErrors, setHeaderErrors] = useState<Record<string, string>>({});
-  const [bodyError, setBodyError] = useState<string | undefined>(undefined);
+  const [errors, setErrors] = useState<{
+    path: Record<string, string>;
+    query: Record<string, string>;
+    header: Record<string, string>;
+    body?: string;
+  }>({ path: {}, query: {}, header: {} });
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
 
   const apiGroups = useMemo(
@@ -109,17 +110,6 @@ export function FlowDebugDialog({
 
   const hasBody = trigger.type === 'api_trigger' && trigger.config.body.mode !== 'none';
 
-  useEffect(() => {
-    if (!open) return;
-    const initial = buildInitialDebugDraft(trigger, initialEntryInput);
-    setDraft(initial);
-    setPathErrors({});
-    setQueryErrors({});
-    setHeaderErrors({});
-    setBodyError(undefined);
-    setRevealedSecrets({});
-  }, [open, trigger, initialEntryInput]);
-
   const previewUrl = useMemo(() => {
     if (trigger.type !== 'api_trigger') return '';
     return buildPreviewUrl(trigger.config.path, draft.pathValues, draft.queryRows);
@@ -127,18 +117,25 @@ export function FlowDebugDialog({
 
   const totalPathQueryCount = (apiGroups?.pathParams.length ?? 0) + draft.queryRows.length;
 
+  const clearKeyError = (bucket: 'path' | 'query' | 'header', key: string) => {
+    if (!errors[bucket][key]) return;
+    setErrors((prev) => {
+      const nextBucket = { ...prev[bucket] };
+      delete nextBucket[key];
+      return { ...prev, [bucket]: nextBucket };
+    });
+  };
+
+  const clearBodyError = () => {
+    if (errors.body) setErrors((prev) => ({ ...prev, body: undefined }));
+  };
+
   const updatePathValue = (name: string, value: string) => {
     setDraft((prev) => ({
       ...prev,
       pathValues: { ...prev.pathValues, [name]: value },
     }));
-    if (pathErrors[name]) {
-      setPathErrors((prev) => {
-        const next = { ...prev };
-        delete next[name];
-        return next;
-      });
-    }
+    clearKeyError('path', name);
   };
 
   const updateQueryRow = (id: string, patch: Partial<DebugKvRow>) => {
@@ -146,13 +143,7 @@ export function FlowDebugDialog({
       ...prev,
       queryRows: prev.queryRows.map((r) => (r.id === id ? { ...r, ...patch } : r)),
     }));
-    if (queryErrors[id]) {
-      setQueryErrors((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
+    clearKeyError('query', id);
   };
 
   const addQueryRow = () => {
@@ -177,13 +168,7 @@ export function FlowDebugDialog({
       ...prev,
       queryRows: prev.queryRows.filter((r) => r.id !== id),
     }));
-    if (queryErrors[id]) {
-      setQueryErrors((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
+    clearKeyError('query', id);
   };
 
   const updateHeaderRow = (id: string, patch: Partial<DebugKvRow>) => {
@@ -191,13 +176,7 @@ export function FlowDebugDialog({
       ...prev,
       headerRows: prev.headerRows.map((r) => (r.id === id ? { ...r, ...patch } : r)),
     }));
-    if (headerErrors[id]) {
-      setHeaderErrors((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
+    clearKeyError('header', id);
   };
 
   const addHeaderRow = () => {
@@ -222,13 +201,7 @@ export function FlowDebugDialog({
       ...prev,
       headerRows: prev.headerRows.filter((r) => r.id !== id),
     }));
-    if (headerErrors[id]) {
-      setHeaderErrors((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
+    clearKeyError('header', id);
   };
 
   const updateBodyFormRow = (id: string, patch: Partial<DebugFormFieldRow>) => {
@@ -236,7 +209,7 @@ export function FlowDebugDialog({
       ...prev,
       bodyFormRows: prev.bodyFormRows.map((r) => (r.id === id ? { ...r, ...patch } : r)),
     }));
-    if (bodyError) setBodyError(undefined);
+    clearBodyError();
   };
 
   const addBodyFormRow = () => {
@@ -261,7 +234,7 @@ export function FlowDebugDialog({
       ...prev,
       bodyFormRows: prev.bodyFormRows.filter((r) => r.id !== id),
     }));
-    if (bodyError) setBodyError(undefined);
+    clearBodyError();
   };
 
   const handleFillBodySample = () => {
@@ -288,15 +261,17 @@ export function FlowDebugDialog({
         return row;
       }),
     }));
-    setBodyError(undefined);
+    clearBodyError();
   };
 
   const handleSubmit = async () => {
     const result = validateAndBuildDebugPayload(trigger, draft);
-    setPathErrors(result.pathErrors);
-    setQueryErrors(result.queryErrors);
-    setHeaderErrors(result.headerErrors);
-    setBodyError(result.bodyError);
+    setErrors({
+      path: result.pathErrors,
+      query: result.queryErrors,
+      header: result.headerErrors,
+      body: result.bodyError,
+    });
 
     if (!result.ok || !result.payload) {
       return;
@@ -310,8 +285,7 @@ export function FlowDebugDialog({
   const isCron = trigger.type === 'cron_trigger';
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !running && onOpenChange(next)}>
-      <DialogContent className={isCron ? 'sm:max-w-md' : 'sm:max-w-2xl'}>
+    <DialogContent className={isCron ? 'sm:max-w-md' : 'sm:max-w-2xl'}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {isRetry ? (
@@ -396,7 +370,7 @@ export function FlowDebugDialog({
                     </div>
                     <div className="divide-y divide-border/70">
                       {draft.headerRows.map((row) => {
-                        const err = headerErrors[row.id];
+                        const err = errors.header[row.id];
                         const isMasked = Boolean(row.secret && !revealedSecrets[row.id]);
                         return (
                           <div
@@ -528,7 +502,7 @@ export function FlowDebugDialog({
                     </div>
                     <div className="divide-y divide-border/70">
                       {apiGroups?.pathParams.map((p) => {
-                        const err = pathErrors[p.name];
+                        const err = errors.path[p.name];
                         return (
                           <div
                             key={`path_${p.name}`}
@@ -576,7 +550,7 @@ export function FlowDebugDialog({
                       })}
 
                       {draft.queryRows.map((row) => {
-                        const err = queryErrors[row.id];
+                        const err = errors.query[row.id];
                         return (
                           <div
                             key={row.id}
@@ -690,7 +664,7 @@ export function FlowDebugDialog({
                               type="button"
                               onClick={() => {
                                 setDraft((prev) => ({ ...prev, bodyMode: opt.value }));
-                                setBodyError(undefined);
+                                clearBodyError();
                               }}
                               className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
                                 active
@@ -732,7 +706,7 @@ export function FlowDebugDialog({
                       value={draft.bodyJsonText}
                       onChange={(val) => {
                         setDraft((prev) => ({ ...prev, bodyJsonText: val }));
-                        if (bodyError) setBodyError(undefined);
+                        clearBodyError();
                       }}
                     />
                   )}
@@ -853,17 +827,17 @@ export function FlowDebugDialog({
                       value={draft.bodyRawText}
                       onChange={(e) => {
                         setDraft((prev) => ({ ...prev, bodyRawText: e.target.value }));
-                        if (bodyError) setBodyError(undefined);
+                        clearBodyError();
                       }}
                       placeholder="输入原始请求体文本..."
                       className="font-mono text-xs"
                     />
                   )}
 
-                  {bodyError && (
+                  {errors.body && (
                     <div className="flex items-center gap-1.5 text-[11px] text-destructive">
                       <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      <span>{bodyError}</span>
+                      <span>{errors.body}</span>
                     </div>
                   )}
                 </section>
@@ -887,7 +861,19 @@ export function FlowDebugDialog({
             {running ? '执行中...' : '确认'}
           </Button>
         </DialogFooter>
-      </DialogContent>
+    </DialogContent>
+  );
+}
+
+export function FlowDebugDialog({
+  open,
+  onOpenChange,
+  running = false,
+  ...rest
+}: FlowDebugDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => !running && onOpenChange(next)}>
+      <FlowDebugDialogBody onOpenChange={onOpenChange} running={running} {...rest} />
     </Dialog>
   );
 }

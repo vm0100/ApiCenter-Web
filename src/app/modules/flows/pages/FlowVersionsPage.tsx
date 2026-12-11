@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
-import { Code2, RotateCcw, Undo2, Workflow, X } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { Code2, Loader2, RotateCcw, Undo2, Workflow, X } from 'lucide-react';
+import {
+  discardFlowDraft,
+  getFlowVersionDiff,
+  getFlowVersionSnapshot,
+  listFlowVersions,
+  rollbackFlowVersion,
+  type FlowVersionSnapshotDto,
+} from '../api';
 import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
@@ -18,31 +25,22 @@ import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
 import { findAnyNodeInDsl } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
-import type {
-  FlowDefinition,
-  FlowDetailDto,
-  FlowVersionDiffDto,
-  FlowVersionDto,
-} from '@/app/shared/types/apicenter';
+import type { FlowVersionDiffDto, FlowVersionDto } from '@/app/shared/types/apicenter';
 import { FlowCanvas } from '../components/canvas/FlowCanvas';
 import { FlowVersionDiffView, type VersionEntry } from '../components/FlowVersionDiffView';
-import { FlowWorkspaceHeader } from '../components/header/FlowWorkspaceHeader';
-
-interface VersionSnapshotDto {
-  version: number | null;
-  isDraft: boolean;
-  changeComment: string;
-  publishedAt: string;
-  dsl: FlowDefinition;
-}
+import { useFlowWorkspaceContext } from '../components/layout/FlowWorkspaceLayout';
 
 export function FlowVersionsPage() {
   const { id } = useParams<{ id: string }>();
-  const [flow, setFlow] = useState<FlowDetailDto | null>(null);
-  const [versions, setVersions] = useState<FlowVersionDto[]>([]);
-  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const workspace = useFlowWorkspaceContext()!;
+  const { flow, loadingFlow, refreshFlow } = workspace;
 
-  const [versionSnapshot, setVersionSnapshot] = useState<VersionSnapshotDto | null>(null);
+  const [versions, setVersions] = useState<FlowVersionDto[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(true);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const initializedFlowIdRef = useRef<string | null>(null);
+
+  const [versionSnapshot, setVersionSnapshot] = useState<FlowVersionSnapshotDto | null>(null);
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
   const [previewMode, setPreviewMode] = useState<'canvas' | 'json'>('canvas');
   const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
@@ -65,39 +63,49 @@ export function FlowVersionsPage() {
     viewportMargin: 380,
   });
 
-  const load = async (resetSelection = false) => {
+  const reloadAfterMutation = async () => {
     if (!id) return;
+    setLoadingVersions(true);
     try {
-      const [f, vRes] = await Promise.all([
-        apiRequest<FlowDetailDto>(`/flows/${id}`),
-        apiRequest<{ items: FlowVersionDto[] }>(`/flows/${id}/versions?pageSize=100`),
-      ]);
-      setFlow(f);
+      const [nextFlow, vRes] = await Promise.all([refreshFlow(), listFlowVersions(id, 100)]);
       setVersions(vRes.items);
-
       const allKeys: string[] = [
-        ...(f.hasDraftVersion ? ['draft'] : []),
+        ...(nextFlow?.hasDraftVersion ? ['draft'] : []),
         ...vRes.items.map((v) => String(v.version)),
       ];
-
-      setSelectedKeys((prev) => {
-        if (!resetSelection && prev.length > 0 && prev.every((k) => allKeys.includes(k))) {
-          return prev;
-        }
-        return allKeys.length > 0 ? [allKeys[0]] : [];
-      });
+      setSelectedKeys(allKeys.length > 0 ? [allKeys[0]] : []);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingVersions(false);
     }
   };
 
   useEffect(() => {
+    if (!id) return;
+    let active = true;
+    initializedFlowIdRef.current = null;
+    setVersions([]);
     setSelectedKeys([]);
     setVersionSnapshot(null);
     setDiffResult(null);
     setPreviewNodeId(null);
-    load(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setLoadingVersions(true);
+
+    listFlowVersions(id, 100)
+      .then((vRes) => {
+        if (active) setVersions(vRes.items);
+      })
+      .catch((e) => {
+        if (active) toast.error(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (active) setLoadingVersions(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   const entries = useMemo<VersionEntry[]>(() => {
@@ -128,6 +136,13 @@ export function FlowVersionsPage() {
     return list;
   }, [flow, versions]);
 
+  useEffect(() => {
+    if (!id || loadingFlow || loadingVersions || !flow) return;
+    if (initializedFlowIdRef.current === id) return;
+    initializedFlowIdRef.current = id;
+    setSelectedKeys(entries.length > 0 ? [entries[0].key] : []);
+  }, [id, loadingFlow, loadingVersions, flow, entries]);
+
   const singleEntry = useMemo<VersionEntry | null>(() => {
     if (selectedKeys.length !== 1) return null;
     return entries.find((e) => e.key === selectedKeys[0]) ?? null;
@@ -150,7 +165,7 @@ export function FlowVersionsPage() {
     let active = true;
     setLoadingSnapshot(true);
     setPreviewNodeId(null);
-    apiRequest<VersionSnapshotDto>(`/flows/${id}/versions/${encodeURIComponent(singleEntry.key)}`)
+    getFlowVersionSnapshot(id, singleEntry.key)
       .then((res) => {
         if (active) setVersionSnapshot(res);
       })
@@ -172,9 +187,7 @@ export function FlowVersionsPage() {
     }
     let active = true;
     setLoadingDiff(true);
-    apiRequest<FlowVersionDiffDto>(
-      `/flows/${id}/versions/diff?from=${encodeURIComponent(comparedPair.from.key)}&to=${encodeURIComponent(comparedPair.to.key)}`,
-    )
+    getFlowVersionDiff(id, comparedPair.from.key, comparedPair.to.key)
       .then((res) => {
         if (active) setDiffResult(res);
       })
@@ -205,12 +218,9 @@ export function FlowVersionsPage() {
     if (!id) return;
     setRollingBack(versionNum);
     try {
-      await apiRequest(`/flows/${id}/rollback`, {
-        method: 'POST',
-        body: { targetVersion: versionNum, mode: 'both' },
-      });
+      await rollbackFlowVersion(id, versionNum, 'both');
       toast.success(`已还原到 v${versionNum} 并生效`);
-      await load(true);
+      await reloadAfterMutation();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -225,16 +235,14 @@ export function FlowVersionsPage() {
     if (!id) return;
     setDiscardingDraft(true);
     try {
-      await apiRequest<FlowDetailDto>(`/flows/${id}/draft`, {
-        method: 'DELETE',
-      });
+      await discardFlowDraft(id);
       setConfirmDiscardOpen(false);
       toast.success(
         restoreTargetVersion != null
           ? `已撤销当前草稿，已恢复至 v${restoreTargetVersion}`
           : '已撤销当前草稿',
       );
-      await load(true);
+      await reloadAfterMutation();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -250,13 +258,7 @@ export function FlowVersionsPage() {
     [versionSnapshot, previewNodeId],
   );
 
-  if (!flow) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-background text-xs text-muted-foreground">
-        正在加载发布记录...
-      </div>
-    );
-  }
+  const isLoadingList = loadingFlow || loadingVersions;
 
   const leftHint =
     selectedKeys.length === 0
@@ -266,27 +268,24 @@ export function FlowVersionsPage() {
         : '点击已选项取消';
 
   return (
-    <div className="flex h-screen w-full min-w-[1024px] flex-col overflow-hidden bg-card text-foreground">
-      <FlowWorkspaceHeader
-        flowId={flow.flowId}
-        flowName={flow.name}
-        flowCode={flow.code}
-        triggerType={flow.triggerType}
-        isPublished={flow.isPublished}
-        hasDraftVersion={flow.hasDraftVersion}
-        activeTab="versions"
-      />
-
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-card text-foreground">
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <section className="flex w-[272px] shrink-0 flex-col border-r border-border bg-muted/20">
           <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3.5 text-xs">
-            <span className="font-semibold text-foreground">全部版本 ({entries.length})</span>
+            <span className="font-semibold text-foreground">
+              {isLoadingList ? '全部版本' : `全部版本 (${entries.length})`}
+            </span>
             <span className="text-[11px] text-muted-foreground">{leftHint}</span>
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
             <div className="divide-y divide-border/60">
-              {entries.length === 0 ? (
+              {isLoadingList ? (
+                <div className="flex items-center justify-center gap-1.5 py-12 text-xs text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>正在加载版本记录...</span>
+                </div>
+              ) : entries.length === 0 ? (
                 <div className="py-12 text-center text-xs text-muted-foreground">暂无版本记录</div>
               ) : (
                 entries.map((entry) => {
@@ -339,13 +338,18 @@ export function FlowVersionsPage() {
         </section>
 
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-card">
-          {selectedKeys.length === 0 && (
+          {isLoadingList ? (
+            <div className="flex flex-1 items-center justify-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>正在加载发布记录...</span>
+            </div>
+          ) : selectedKeys.length === 0 ? (
             <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
               {entries.length === 0
                 ? '尚未发布任何版本'
                 : '点击左侧任意版本查看内容，再点选第二个版本即可直接对比差异'}
             </div>
-          )}
+          ) : null}
 
           {singleEntry && (
             <>

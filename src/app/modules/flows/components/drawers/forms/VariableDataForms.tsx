@@ -67,12 +67,6 @@ export function VarDeclareForm({
     dataSchemaToFieldTree(getVarDeclareSchema(node), node.name || '变量对象'),
   );
 
-  useEffect(() => {
-    setFieldTree(dataSchemaToFieldTree(getVarDeclareSchema(node), node.name || '变量对象'));
-    // Re-initialize tree when switching node or toggling edit mode so unsaved empty-named rows persist during editing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.id, readOnly]);
-
   const handleTreeChange = (nextTree: ApiSchemaField) => {
     setFieldTree(nextTree);
     mutate((d) => {

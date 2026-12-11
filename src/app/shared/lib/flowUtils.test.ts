@@ -4,11 +4,14 @@ import {
   buildAssignableVariableTree,
   collectAssignableVariableOptions,
   collectAvailableVariables,
-  createDefaultNode,
+  extractScopeIterations,
+  findFirstFailureFocus,
   getVarDeclareSchema,
+  instantiateNodeFromDescriptor,
   summarizeNodeSubtitle,
 } from './flowUtils.ts';
 import type { FlowDefinition } from '../types/apicenter.ts';
+import { createInitialStore } from '../../../../server/store.ts';
 
 function buildMinimalFlow(): FlowDefinition {
   return {
@@ -85,10 +88,15 @@ function buildMinimalFlow(): FlowDefinition {
 }
 
 describe('flowUtils variable schema propagation', () => {
-  it('creates var_declare as an empty object schema and keeps clean default names', () => {
+  it('instantiates var_declare and var_assign from backend descriptors with clean defaults', () => {
     const flow = buildMinimalFlow();
-    const declareNode = createDefaultNode('var_declare', flow);
-    const assignNode = createDefaultNode('var_assign', flow);
+    const descriptors = createInitialStore().nodeDescriptors;
+    const declareDesc = descriptors.find((d) => d.type === 'var_declare');
+    const assignDesc = descriptors.find((d) => d.type === 'var_assign');
+    assert.ok(declareDesc);
+    assert.ok(assignDesc);
+    const declareNode = instantiateNodeFromDescriptor(declareDesc, flow);
+    const assignNode = instantiateNodeFromDescriptor(assignDesc, flow);
     assert.equal(declareNode.name, '创建变量');
     assert.equal(assignNode.name, '设置变量');
     assert.equal(declareNode.type, 'var_declare');
@@ -173,5 +181,58 @@ describe('flowUtils variable schema propagation', () => {
     assert.equal(grouped[0].path, '__group__:var_declare_1');
     assert.equal(grouped[0].children?.length, 2);
     assert.equal(grouped[0].children?.[0].path, 'vars.userProfile');
+  });
+
+  it('extracts nested loop iteration indices from execution scopePath', () => {
+    assert.deepEqual(
+      extractScopeIterations('root/foreach_orders[2]/while_retry[1]/http_call'),
+      { foreach_orders: 2, while_retry: 1 },
+    );
+    assert.deepEqual(extractScopeIterations('root/api_trigger_1'), {});
+    const focus = findFirstFailureFocus([
+      {
+        seqNo: 1,
+        parentSeqNo: null,
+        nodeId: 'foreach_1',
+        nodeName: '遍历',
+        nodeType: 'foreach',
+        scopePath: 'root/foreach_1',
+        iterationIndex: null,
+        attempt: 1,
+        status: 'succeeded',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        durationMs: 12,
+        truncated: false,
+        input: null,
+        output: null,
+        meta: {},
+        logs: [],
+        error: null,
+      },
+      {
+        seqNo: 2,
+        parentSeqNo: 1,
+        nodeId: 'http_1',
+        nodeName: '调用下游',
+        nodeType: 'http_request',
+        scopePath: 'root/foreach_1[3]/http_1',
+        iterationIndex: 3,
+        attempt: 1,
+        status: 'failed',
+        startedAt: '2026-01-01T00:00:00.012Z',
+        durationMs: 45,
+        truncated: false,
+        input: null,
+        output: null,
+        meta: {},
+        logs: [],
+        error: { code: 'HTTP_ERROR', message: 'upstream failed' },
+      },
+    ]);
+    assert.deepEqual(focus, {
+      scopePath: 'root/foreach_1[3]/http_1',
+      nodeId: 'http_1',
+      iterations: { foreach_1: 3 },
+    });
   });
 });

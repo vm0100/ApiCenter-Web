@@ -25,7 +25,6 @@ import type {
 import {
   ANCHORED_TYPES,
   canDropNode,
-  createDefaultNode,
   extractLoopIterationCounts,
   summarizeNodeSubtitle,
 } from '@/app/shared/lib/flowUtils';
@@ -45,7 +44,7 @@ interface FlowCanvasProps {
   activeIterations?: Record<string, number>;
   onSelectNode: (nodeId: string) => void;
   onActivateInsertTarget?: (target: DropTarget | null) => void;
-  onInsertNode?: (target: DropTarget, node: FlowNode) => void;
+  onInsertNode?: (target: DropTarget, nodeType: FlowNodeType) => void;
   onMoveNode?: (nodeId: string, target: DropTarget) => void;
   onDeleteNode?: (nodeId: string) => void;
   onDuplicateNode?: (nodeId: string) => void;
@@ -127,7 +126,7 @@ export function FlowCanvas({
     if (paletteType && onInsertNode) {
       const check = canDropNode(dsl, { kind: 'palette', nodeType: paletteType }, target);
       if (check.allowed) {
-        onInsertNode(target, createDefaultNode(paletteType, dsl));
+        onInsertNode(target, paletteType);
       }
     } else if (canvasNodeId && onMoveNode) {
       const check = canDropNode(dsl, { kind: 'canvas', nodeId: canvasNodeId }, target);

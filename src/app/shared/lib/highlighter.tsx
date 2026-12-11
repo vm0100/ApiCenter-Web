@@ -110,9 +110,3 @@ export async function loadHighlighter(language: string) {
     },
   }
 }
-
-export async function highlightCode(code: string, language: string) {
-  const instance = await loadHighlighter(language)
-
-  return instance ? instance.highlight(code).lines : null
-}

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Lock, Plus, Search, Trash2 } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { createVariable, deleteVariable, listVariables } from '@/app/modules/variables/api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Checkbox } from '@/app/shared/components/ui/checkbox';
@@ -46,24 +46,31 @@ export function VariablesPage() {
     description: '',
   });
 
-  const load = async (kw = search) => {
-    try {
-      const qs = new URLSearchParams({ pageSize: '100' });
-      if (kw.trim()) qs.set('keyword', kw.trim());
-      const res = await apiRequest<{ items: GlobalVariableDto[] }>(`/variables?${qs.toString()}`);
-      setVars(res.items);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    }
-  };
+  const load = useCallback(
+    async (isActive: () => boolean = () => true) => {
+      try {
+        const res = await listVariables({
+          pageSize: 100,
+          keyword: search.trim() || undefined,
+        });
+        if (isActive()) setVars(res.items);
+      } catch (e) {
+        if (isActive()) toast.error(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [search],
+  );
 
   useEffect(() => {
+    let active = true;
     const timer = setTimeout(() => {
-      load(search);
-    }, 150);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search]);
+      void load(() => active);
+    }, search ? 150 : 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [search, load]);
 
   const handleCreate = async () => {
     const nextErrors: { varKey?: string; value?: string } = {};
@@ -101,10 +108,7 @@ export function VariablesPage() {
 
     setFormErrors({});
     try {
-      await apiRequest('/variables', {
-        method: 'POST',
-        body: { ...form, varKey: form.varKey.trim(), value: parsedVal },
-      });
+      await createVariable({ ...form, varKey: form.varKey.trim(), value: parsedVal });
       setShowCreate(false);
       setForm({
         varKey: '',
@@ -123,7 +127,7 @@ export function VariablesPage() {
 
   const handleDelete = async (v: GlobalVariableDto) => {
     try {
-      await apiRequest(`/variables/${v.variableId}`, { method: 'DELETE' });
+      await deleteVariable(v.variableId);
       toast.success(`已删除变量 global.${v.varKey}`);
       load();
     } catch (e) {

@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Bug, ChevronLeft, Maximize2, Minimize2, Play, Save } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import {
+  getScriptModule,
+  listJsPackages,
+  listScriptModules,
+  testScriptModule,
+  updateScriptModule,
+} from '@/app/modules/scripts/api';
 import { LightCodeBlock, LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
 import {
   importRefsToModuleDeps,
@@ -41,33 +47,35 @@ export function ScriptDetailPage() {
 
   const [saving, setSaving] = useState(false);
 
-  const loadDetail = async () => {
-    if (!moduleId) return;
-    setLoadFailed(null);
-    try {
-      const [detail, modulesRes, pkgList] = await Promise.all([
-        apiRequest<ScriptModuleDto>(`/script-modules/${moduleId}`),
-        apiRequest<{ items: ScriptModuleDto[] }>('/script-modules?pageSize=200'),
-        apiRequest<JsPackageDto[]>('/js-packages'),
-      ]);
-      setMod(detail);
-      setAllModules(modulesRes.items);
-      setAllPackages(pkgList);
-      setEditName(detail.name);
-      setEditCode(detail.code ?? '');
-      setEditDeps(detail.deps ?? []);
-      const exportsList = extractScriptExports(detail.code, detail.dtsContent).map((e) => e.name);
-      setTestExport(exportsList[0] ?? 'run');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setLoadFailed(msg);
-      toast.error(msg);
-    }
-  };
-
   useEffect(() => {
-    loadDetail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!moduleId) return;
+    let active = true;
+    setLoadFailed(null);
+    Promise.all([
+      getScriptModule(moduleId),
+      listScriptModules({ pageSize: 200 }),
+      listJsPackages(),
+    ])
+      .then(([detail, modulesRes, pkgList]) => {
+        if (!active) return;
+        setMod(detail);
+        setAllModules(modulesRes.items);
+        setAllPackages(pkgList);
+        setEditName(detail.name);
+        setEditCode(detail.code ?? '');
+        setEditDeps(detail.deps ?? []);
+        const exportsList = extractScriptExports(detail.code, detail.dtsContent).map((e) => e.name);
+        setTestExport(exportsList[0] ?? 'run');
+      })
+      .catch((e) => {
+        if (!active) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLoadFailed(msg);
+        toast.error(msg);
+      });
+    return () => {
+      active = false;
+    };
   }, [moduleId]);
 
   const exportCandidates = useMemo(
@@ -90,10 +98,9 @@ export function ScriptDetailPage() {
     if (!mod) return;
     setSaving(true);
     try {
-      const updated = await apiRequest<ScriptModuleDto>(`/script-modules/${mod.moduleId}`, {
-        method: 'PUT',
-        ifMatch: mod.rowVersion,
-        body: {
+      const updated = await updateScriptModule(
+        mod.moduleId,
+        {
           name: editName.trim() || mod.name,
           groupName: mod.groupName,
           description: mod.description ?? '',
@@ -101,7 +108,8 @@ export function ScriptDetailPage() {
           dtsContent: mod.dtsContent ?? null,
           deps: editDeps,
         },
-      });
+        mod.rowVersion,
+      );
       setMod(updated);
       setEditDeps(updated.deps ?? []);
       toast.success('已保存并生效');
@@ -148,14 +156,11 @@ export function ScriptDetailPage() {
 
     setRunningTest(true);
     try {
-      const res = await apiRequest(`/script-modules/${mod.moduleId}/test`, {
-        method: 'POST',
-        body: {
-          exportName: testExport.trim(),
-          args,
-          codeOverride: editCode,
-          depsOverride: editDeps,
-        },
+      const res = await testScriptModule(mod.moduleId, {
+        exportName: testExport.trim(),
+        args,
+        codeOverride: editCode,
+        depsOverride: editDeps,
       });
       setTestOutput(JSON.stringify(res, null, 2));
     } catch (e) {

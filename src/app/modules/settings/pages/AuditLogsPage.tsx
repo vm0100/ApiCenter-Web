@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Eye, Search } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { listAuditLogs } from '@/app/modules/settings/api';
 import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
@@ -48,16 +48,16 @@ export function AuditLogsPage() {
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const qs = new URLSearchParams();
-        qs.set('pageSize', '100');
-        if (entityType) qs.set('entityType', entityType);
-        if (keyword.trim()) qs.set('entityCode', keyword.trim());
-        const res = await apiRequest<{ items: AuditLogDto[] }>(`/audit-logs?${qs.toString()}`);
+        const res = await listAuditLogs({
+          pageSize: 100,
+          entityType: entityType || undefined,
+          entityCode: keyword.trim() || undefined,
+        });
         if (active) setAudits(res.items);
       } catch (e) {
         if (active) toast.error(e instanceof Error ? e.message : String(e));
       }
-    }, 150);
+    }, keyword ? 150 : 0);
     return () => {
       active = false;
       clearTimeout(timer);

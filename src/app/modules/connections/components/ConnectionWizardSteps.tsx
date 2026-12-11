@@ -9,10 +9,7 @@ import { Textarea } from '@/app/shared/components/ui/textarea';
 import { getConnectionProviderVisual } from '@/app/shared/lib/connectionVisuals';
 import type { ConnectionDto, ConnectionTypeOptionDto } from '@/app/shared/types/apicenter';
 
-const HTTP_AUTH_OPTIONS = [
-  { value: 'bearer', label: 'Bearer Token' },
-  { value: 'none', label: '无认证' },
-];
+
 
 interface WizardProviderStepProps {
   categories: Array<{ id: 'all' | ConnectionTypeOptionDto['category']; label: string }>;
@@ -174,13 +171,7 @@ export function WizardBasicStep({
               aria-invalid={Boolean(errors.name)}
               value={name}
               onChange={(e) => onNameChange(e.target.value)}
-              placeholder={
-                selectedItem.kind === 'http'
-                  ? '例如：CRM 开放接口'
-                  : selectedItem.kind === 'redis'
-                    ? '例如：共享业务缓存'
-                    : '例如：ERP 订单生产库'
-              }
+              placeholder={selectedItem.namePlaceholder}
             />
             {errors.name && <p className="text-[11px] text-destructive">{errors.name}</p>}
           </div>
@@ -193,13 +184,7 @@ export function WizardBasicStep({
               aria-invalid={Boolean(errors.code)}
               value={code}
               onChange={(e) => onCodeChange(e.target.value)}
-              placeholder={
-                selectedItem.kind === 'http'
-                  ? 'crm_api'
-                  : selectedItem.kind === 'redis'
-                    ? 'shared_redis'
-                    : 'erp_mysql'
-              }
+              placeholder={selectedItem.codePlaceholder}
               className="font-mono"
             />
             {errors.code ? (
@@ -342,7 +327,7 @@ export function WizardEndpointStep({
                 <SelectField
                   value={authType}
                   onValueChange={(v) => onAuthTypeChange(v as 'bearer' | 'none')}
-                  options={HTTP_AUTH_OPTIONS}
+                  options={selectedItem.authOptions ?? []}
                 />
               </div>
               <div className="space-y-1.5">

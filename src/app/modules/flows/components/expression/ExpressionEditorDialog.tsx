@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Code2, Maximize2, Minimize2 } from 'lucide-react';
 import { ScriptWorkspaceEditor } from '@/app/shared/components/editor/ScriptWorkspaceEditor';
 import { Button } from '@/app/shared/components/ui/button';
@@ -29,8 +29,7 @@ interface ExpressionEditorDialogProps {
   onConfirm: (expression: string, imports: ScriptImportRef[]) => void;
 }
 
-export function ExpressionEditorDialog({
-  open,
+function ExpressionEditorDialogBody({
   onOpenChange,
   title,
   initialExpression,
@@ -39,73 +38,76 @@ export function ExpressionEditorDialog({
   scriptModules,
   jsPackages,
   onConfirm,
-}: ExpressionEditorDialogProps) {
+}: Omit<ExpressionEditorDialogProps, 'open'>) {
   const [draftExpr, setDraftExpr] = useState(initialExpression);
   const [draftImports, setDraftImports] = useState<ScriptImportRef[]>(initialImports);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    setDraftExpr(initialExpression);
-    setDraftImports(initialImports);
-    setIsFullscreen(false);
-  }, [open, initialExpression, initialImports]);
-
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className={cn(
-          isFullscreen
-            ? 'top-0 left-0 h-screen max-h-screen w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0 sm:max-w-none'
-            : 'h-[78vh] sm:max-w-4xl',
-        )}
+    <DialogContent
+      className={cn(
+        isFullscreen
+          ? 'top-0 left-0 h-screen max-h-screen w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0 sm:max-w-none'
+          : 'h-[78vh] sm:max-w-4xl',
+      )}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => setIsFullscreen((prev) => !prev)}
+        className="absolute top-2.5 right-11 text-muted-foreground hover:text-foreground"
+        title={isFullscreen ? '退出全屏' : '全屏显示'}
+        aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
       >
+        {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+      </Button>
+
+      <DialogHeader className="pr-20">
+        <div className="flex items-center gap-2">
+          <Code2 className="h-4 w-4 text-primary" />
+          <DialogTitle>{title ? `编辑表达式 · ${title}` : '编辑表达式'}</DialogTitle>
+        </div>
+      </DialogHeader>
+
+      <ScriptWorkspaceEditor
+        value={draftExpr}
+        onChange={setDraftExpr}
+        placeholder="编写 JavaScript 表达式，点击右侧变量或脚本即可在光标处插入"
+        variables={variables}
+        imports={draftImports}
+        onImportsChange={setDraftImports}
+        scriptModules={scriptModules}
+        jsPackages={jsPackages}
+        scriptInsertFormat="identifier"
+      />
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          取消
+        </Button>
         <Button
           type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => setIsFullscreen((prev) => !prev)}
-          className="absolute top-2.5 right-11 text-muted-foreground hover:text-foreground"
-          title={isFullscreen ? '退出全屏' : '全屏显示'}
-          aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+          onClick={() => {
+            onConfirm(draftExpr, draftImports);
+            onOpenChange(false);
+          }}
         >
-          {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          确认
         </Button>
+      </DialogFooter>
+    </DialogContent>
+  );
+}
 
-        <DialogHeader className="pr-20">
-          <div className="flex items-center gap-2">
-            <Code2 className="h-4 w-4 text-primary" />
-            <DialogTitle>{title ? `编辑表达式 · ${title}` : '编辑表达式'}</DialogTitle>
-          </div>
-        </DialogHeader>
-
-        <ScriptWorkspaceEditor
-          value={draftExpr}
-          onChange={setDraftExpr}
-          placeholder="编写 JavaScript 表达式，点击右侧变量或脚本即可在光标处插入"
-          variables={variables}
-          imports={draftImports}
-          onImportsChange={setDraftImports}
-          scriptModules={scriptModules}
-          jsPackages={jsPackages}
-          scriptInsertFormat="identifier"
-        />
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              onConfirm(draftExpr, draftImports);
-              onOpenChange(false);
-            }}
-          >
-            确认
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+export function ExpressionEditorDialog({
+  open,
+  onOpenChange,
+  ...rest
+}: ExpressionEditorDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <ExpressionEditorDialogBody onOpenChange={onOpenChange} {...rest} />
     </Dialog>
   );
 }

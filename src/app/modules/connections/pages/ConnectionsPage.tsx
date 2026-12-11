@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Plus, Search, Trash2 } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { deleteConnection, listConnections } from '../api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/app/shared/components/ui/card';
@@ -32,14 +32,15 @@ export function ConnectionsPage() {
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const qs = new URLSearchParams({ pageSize: '100' });
-        if (keyword.trim()) qs.set('keyword', keyword.trim());
-        const res = await apiRequest<{ items: ConnectionDto[] }>(`/connections?${qs.toString()}`);
+        const res = await listConnections({
+          pageSize: 100,
+          keyword: keyword.trim() || undefined,
+        });
         if (active) setConnections(res.items);
       } catch (e) {
         if (active) toast.error(e instanceof Error ? e.message : String(e));
       }
-    }, 150);
+    }, keyword ? 150 : 0);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -50,7 +51,7 @@ export function ConnectionsPage() {
     if (!deletingConn) return;
     setDeleting(true);
     try {
-      await apiRequest(`/connections/${deletingConn.connectionId}`, { method: 'DELETE' });
+      await deleteConnection(deletingConn.connectionId);
       setConnections((prev) => prev.filter((c) => c.connectionId !== deletingConn.connectionId));
       toast.success(`已删除连接「${deletingConn.name}」`);
       setDeletingConn(null);

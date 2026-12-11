@@ -1,19 +1,10 @@
 import { appConfig } from '@/app/app.config';
 import { useAuthStore } from '@/app/stores/authStore';
 
-export const API_BASE_PREFIX = appConfig.apiBasePrefix;
-export const MAX_PAGE_SIZE = appConfig.maxPageSize;
-
-export function getAdminSecret(): string | null {
-  return useAuthStore.getState().adminSecret;
-}
+const API_BASE_PREFIX = appConfig.apiBasePrefix;
 
 export function setAdminSecret(secret: string, persistLocal = true): void {
   useAuthStore.getState().setSecret(secret, persistLocal);
-}
-
-export function clearAdminSecret(): void {
-  useAuthStore.getState().clearSecret();
 }
 
 export class ApiError extends Error {
@@ -32,7 +23,7 @@ export class ApiError extends Error {
   }
 }
 
-export function formatIfMatchHeader(ifMatch: number | string): string {
+function formatIfMatchHeader(ifMatch: number | string): string {
   if (typeof ifMatch === 'number') {
     return `"v${ifMatch}"`;
   }

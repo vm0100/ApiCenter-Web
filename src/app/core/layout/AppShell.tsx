@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router';
+import { useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router';
 import {
   Activity,
   ChevronDown,
@@ -56,7 +56,7 @@ const NAV_TREE: NavGroupOrItem[] = [
   },
 ];
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
 
@@ -65,15 +65,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     location.pathname.startsWith('/variables') ||
     location.pathname.startsWith('/api-keys');
 
+  const [prevInSystemGroup, setPrevInSystemGroup] = useState(isInSystemGroup);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     system: isInSystemGroup,
   });
 
-  useEffect(() => {
-    if (isInSystemGroup) {
-      setOpenGroups((prev) => (prev.system ? prev : { ...prev, system: true }));
+  if (isInSystemGroup !== prevInSystemGroup) {
+    setPrevInSystemGroup(isInSystemGroup);
+    if (isInSystemGroup && !openGroups.system) {
+      setOpenGroups((prev) => ({ ...prev, system: true }));
     }
-  }, [isInSystemGroup]);
+  }
 
   return (
     <div className="flex h-screen w-full min-w-[1024px] overflow-hidden bg-background text-foreground">
@@ -242,7 +244,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-card">{children}</main>
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-card">
+        <Outlet />
+      </main>
     </div>
   );
 }

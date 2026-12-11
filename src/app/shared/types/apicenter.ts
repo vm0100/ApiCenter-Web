@@ -720,6 +720,11 @@ export interface ConnectionTypeOptionDto {
   title: string;
   description: string;
   defaultPort: number;
+  defaultGroupName: string;
+  defaultConfig: Record<string, unknown>;
+  authOptions?: Array<{ value: string; label: string }>;
+  namePlaceholder: string;
+  codePlaceholder: string;
   keywords: string[];
 }
 
@@ -882,6 +887,14 @@ export interface AuditLogDto {
   operatedAt: string;
 }
 
+export interface RuntimeTemplateDefaultsDto {
+  apiTemplate: ApiResponseTemplateSpec;
+  errorTemplate: ErrorTemplateSpec;
+  contentTypeOptions: Array<{ value: string; label: string }>;
+  apiTemplateVars: string[];
+  errorTemplateVars: string[];
+}
+
 export interface RuntimeSettingsDto {
   defaultApiTemplate: ApiResponseTemplateSpec | null;
   defaultErrorTemplate: ErrorTemplateSpec | null;
@@ -890,6 +903,7 @@ export interface RuntimeSettingsDto {
   blockedCidrs: string[];
   maxRedirects: number;
   updatedAt: string;
+  templateDefaults: RuntimeTemplateDefaultsDto;
 }
 
 export interface AssetReferenceDto {
@@ -917,6 +931,8 @@ export interface NodeDescriptorDto {
   isContainer: boolean;
   isAnchored: boolean;
   supportsErrorPolicy: boolean;
+  defaultConfig?: Record<string, unknown>;
+  defaultConfigByTrigger?: Partial<Record<'api' | 'cron', Record<string, unknown>>>;
 }
 
 export interface DropTarget {

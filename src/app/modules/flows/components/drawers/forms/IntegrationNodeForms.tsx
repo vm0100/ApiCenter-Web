@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { ArrowUpRight, Plus } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { createConnectionAction, listConnectionActions } from '@/app/modules/connections/api';
 import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
@@ -60,9 +60,20 @@ export function ConnectorInvokeForm({
       setConnActions([]);
       return;
     }
-    apiRequest<ConnectionActionDto[]>(`/connections/${conn.connectionId}/actions`)
-      .then(setConnActions)
-      .catch(() => setConnActions([]));
+    let active = true;
+    listConnectionActions(conn.connectionId)
+      .then((list) => {
+        if (active) setConnActions(list);
+      })
+      .catch((e) => {
+        if (active) {
+          setConnActions([]);
+          toast.error(e instanceof Error ? e.message : String(e));
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [connectorCode, connections]);
 
   const allConnectionOptions = useMemo(
@@ -313,20 +324,17 @@ export function HttpRequestForm({
     }
     const actionCode = `promoted_${node.id}`;
     try {
-      await apiRequest(`/connections/${httpConn.connectionId}/actions`, {
-        method: 'POST',
-        body: {
-          actionCode,
-          name: node.name,
-          actionKind: 'http_api',
-          spec: {
-            method: node.config.method,
-            path: node.config.url.sourceType === 'const' ? String(node.config.url.value) : '/',
-            timeoutMs: node.config.timeoutMs,
-          },
-          inputSchema: { type: 'object', properties: {} },
-          outputSchema: node.config.outputSchema ?? { type: 'object', properties: {} },
+      await createConnectionAction(httpConn.connectionId, {
+        actionCode,
+        name: node.name,
+        actionKind: 'http_api',
+        spec: {
+          method: node.config.method,
+          path: node.config.url.sourceType === 'const' ? String(node.config.url.value) : '/',
+          timeoutMs: node.config.timeoutMs,
         },
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: node.config.outputSchema ?? { type: 'object', properties: {} },
       });
       toast.success(`已保存至连接 ${httpConn.name}（${actionCode}）`);
     } catch (e) {

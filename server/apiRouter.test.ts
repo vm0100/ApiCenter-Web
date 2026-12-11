@@ -326,4 +326,126 @@ describe('ApiCenter mock API endpoints', () => {
     assert.equal(execDetail.body.response.body.userId, 'U90001');
     assert.ok(execDetail.body.nodes.length >= 4);
   });
+
+  it('provides backend-driven metadata, templates, validation, and default starter code', async () => {
+    const descriptors = await jsonFetch<
+      Array<{
+        type: string;
+        defaultConfig?: Record<string, unknown>;
+        defaultConfigByTrigger?: Record<string, Record<string, unknown>>;
+      }>
+    >(baseUrl, '/node-descriptors');
+    assert.equal(descriptors.status, 200);
+    const varDeclare = descriptors.body.find((d) => d.type === 'var_declare');
+    assert.deepEqual(varDeclare?.defaultConfig?.schema, { type: 'object', properties: {} });
+    const earlyReturnNode = descriptors.body.find((d) => d.type === 'early_return');
+    assert.ok(earlyReturnNode?.defaultConfigByTrigger?.api);
+    assert.ok(earlyReturnNode?.defaultConfigByTrigger?.cron);
+
+    const connTypes = await jsonFetch<
+      Array<{
+        providerType: string;
+        defaultGroupName: string;
+        defaultConfig: Record<string, unknown>;
+        namePlaceholder: string;
+        codePlaceholder: string;
+        authOptions?: Array<{ value: string; label: string }>;
+      }>
+    >(baseUrl, '/connection-types');
+    assert.equal(connTypes.status, 200);
+    const httpType = connTypes.body.find((c) => c.providerType === 'http');
+    assert.ok(httpType?.defaultGroupName);
+    assert.ok(httpType?.defaultConfig?.baseUrl);
+    assert.ok((httpType?.authOptions?.length ?? 0) > 0);
+    assert.ok(httpType?.namePlaceholder);
+    assert.ok(httpType?.codePlaceholder);
+
+    const blankTpl = await jsonFetch<{ trigger: { type: string }; response: unknown }>(
+      baseUrl,
+      '/flows/template',
+    );
+    assert.equal(blankTpl.status, 200);
+    assert.equal(blankTpl.body.trigger.type, 'api_trigger');
+    assert.equal(blankTpl.body.response, null);
+
+    const apiTpl = await jsonFetch<{
+      triggerType: string;
+      trigger: { config: Record<string, unknown> };
+      response: { type: string } | null;
+    }>(baseUrl, '/flows/template?triggerType=api');
+    assert.equal(apiTpl.status, 200);
+    assert.equal(apiTpl.body.triggerType, 'api');
+    assert.equal(apiTpl.body.response?.type, 'api_response');
+
+    const cronTpl = await jsonFetch<{ triggerType: string; trigger: { type: string }; response: unknown }>(
+      baseUrl,
+      '/flows/template?triggerType=cron',
+    );
+    assert.equal(cronTpl.status, 200);
+    assert.equal(cronTpl.body.triggerType, 'cron');
+    assert.equal(cronTpl.body.trigger.type, 'cron_trigger');
+    assert.equal(cronTpl.body.response, null);
+
+    const invalidDsl = {
+      ...apiTpl.body,
+      trigger: {
+        ...apiTpl.body.trigger,
+        config: {
+          ...apiTpl.body.trigger.config,
+          path: 'invalid-path-without-slash',
+        },
+      },
+    };
+    const invalidValidation = await jsonFetch<{
+      valid: boolean;
+      diagnostics: Array<{ code: string; severity: string }>;
+    }>(baseUrl, '/flows/validate', {
+      method: 'POST',
+      body: JSON.stringify({ draftDsl: invalidDsl }),
+    });
+    assert.equal(invalidValidation.status, 200);
+    assert.equal(invalidValidation.body.valid, false);
+    assert.ok(invalidValidation.body.diagnostics.some((d) => d.code === 'DSL_INVALID_PATH'));
+
+    const validValidation = await jsonFetch<{ valid: boolean; diagnostics: Array<{ severity: string }> }>(
+      baseUrl,
+      '/flows/validate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draftDsl: apiTpl.body }),
+      },
+    );
+    assert.equal(validValidation.status, 200);
+    assert.equal(validValidation.body.valid, true);
+
+    const runtimeSettings = await jsonFetch<{
+      templateDefaults: {
+        apiTemplate: { httpStatus: number };
+        errorTemplate: { contentType: string };
+        contentTypeOptions: Array<{ value: string }>;
+        apiTemplateVars: string[];
+        errorTemplateVars: string[];
+      };
+    }>(baseUrl, '/settings/runtime');
+    assert.equal(runtimeSettings.status, 200);
+    assert.equal(runtimeSettings.body.templateDefaults.apiTemplate.httpStatus, 200);
+    assert.ok(runtimeSettings.body.templateDefaults.contentTypeOptions.length > 0);
+    assert.ok(runtimeSettings.body.templateDefaults.apiTemplateVars.includes('{{data}}'));
+    assert.ok(runtimeSettings.body.templateDefaults.errorTemplateVars.includes('{{error.code}}'));
+
+    const createdScript = await jsonFetch<{ moduleId: string; code: string }>(
+      baseUrl,
+      '/script-modules',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          moduleCode: 'backend_default_code_test',
+          name: '后端默认代码测试',
+          groupName: '通用脚本',
+        }),
+      },
+    );
+    assert.equal(createdScript.status, 201);
+    assert.ok(createdScript.body.code.includes('module.exports'));
+  });
 });

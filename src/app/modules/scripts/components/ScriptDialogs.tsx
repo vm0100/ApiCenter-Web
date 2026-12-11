@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type Dispatch, type SetStateAction } from 'react';
+import { useState, type ChangeEvent, type Dispatch, type SetStateAction } from 'react';
 import { Upload } from 'lucide-react';
 import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
 import { Button } from '@/app/shared/components/ui/button';
@@ -55,10 +55,6 @@ export function NewScriptGroupDialog({
 }) {
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (open) setError(null);
-  }, [open]);
-
   const handleConfirm = () => {
     if (!value.trim()) {
       setError('请输入分组名称');
@@ -68,8 +64,13 @@ export function NewScriptGroupDialog({
     onSubmit();
   };
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setError(null);
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>新建脚本分组</DialogTitle>
@@ -91,7 +92,7 @@ export function NewScriptGroupDialog({
           {error && <p className="text-[11px] text-destructive">{error}</p>}
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button type="button" onClick={handleConfirm}>
@@ -127,10 +128,6 @@ export function NewScriptModuleDialog({
 }) {
   const [errors, setErrors] = useState<{ name?: string; moduleCode?: string }>({});
 
-  useEffect(() => {
-    if (open) setErrors({});
-  }, [open]);
-
   const handleConfirm = () => {
     const next: { name?: string; moduleCode?: string } = {};
     if (!form.name.trim()) next.name = '请输入脚本名称';
@@ -148,8 +145,13 @@ export function NewScriptModuleDialog({
     onSubmit();
   };
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setErrors({});
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建脚本模块</DialogTitle>
@@ -208,7 +210,7 @@ export function NewScriptModuleDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button type="button" onClick={handleConfirm}>
@@ -247,10 +249,6 @@ export function ImportJsPackageDialog({
     bundleCode?: string;
   }>({});
 
-  useEffect(() => {
-    if (open) setErrors({});
-  }, [open]);
-
   const handleConfirm = () => {
     const next: { packageName?: string; defaultAlias?: string; bundleCode?: string } = {};
     if (!form.packageName.trim()) next.packageName = '请输入包名';
@@ -264,8 +262,13 @@ export function ImportJsPackageDialog({
     onSubmit();
   };
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setErrors({});
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <div className="flex items-center justify-between gap-2">
@@ -354,7 +357,7 @@ export function ImportJsPackageDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button type="button" onClick={handleConfirm}>
@@ -394,10 +397,6 @@ export function ReplaceJsPackageDialog({
     bundleCode?: string;
   }>({});
 
-  useEffect(() => {
-    if (pkg) setErrors({});
-  }, [pkg]);
-
   const handleConfirm = () => {
     const next: { version?: string; defaultAlias?: string; bundleCode?: string } = {};
     if (!form.version.trim()) next.version = '请输入新版本号';
@@ -411,8 +410,18 @@ export function ReplaceJsPackageDialog({
     onSubmit();
   };
 
+  const handleClose = () => {
+    setErrors({});
+    onClose();
+  };
+
   return (
-    <Dialog open={pkg !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={pkg !== null}
+      onOpenChange={(open) => {
+        if (!open) handleClose();
+      }}
+    >
       <DialogContent className="sm:max-w-lg">
         {pkg && (
           <>
@@ -501,7 +510,7 @@ export function ReplaceJsPackageDialog({
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose}>
+              <Button type="button" variant="outline" onClick={handleClose}>
                 取消
               </Button>
               <Button type="button" disabled={replacing} onClick={handleConfirm}>

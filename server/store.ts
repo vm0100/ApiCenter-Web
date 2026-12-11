@@ -32,7 +32,7 @@ import type {
   SecretFieldPatch,
   ValidationDiagnostic,
 } from '../src/app/shared/types/apicenter.ts';
-import { getChildStepArrays, validateFlowDsl } from '../src/app/shared/lib/flowUtils.ts';
+import { getChildStepArrays, getVarDeclareSchema } from '../src/app/shared/lib/flowUtils.ts';
 
 export interface StoredFlowRecord {
   flowId: string;
@@ -262,6 +262,94 @@ export function createDefaultFlowDsl(params: {
         },
     steps: [],
     response: isApi
+      ? {
+          id: 'api_response_1',
+          name: '返回数据',
+          type: 'api_response',
+          config: {
+            statusCode: { sourceType: 'const', value: 200 },
+            contentType: 'application/json',
+            bodyMode: 'json',
+            headers: {},
+            body: {
+              sourceType: 'object',
+              properties: {
+                ok: { sourceType: 'const', value: true },
+              },
+            },
+          },
+        }
+      : null,
+  };
+}
+
+export function createFlowEditorTemplate(triggerType?: 'api' | 'cron'): FlowDefinition {
+  const settings = {
+    timeoutMs: 30000,
+    traceMode: 'all' as const,
+    traceSampleRate: 1,
+    slowThresholdMs: 3000,
+    maxNestingDepth: 16,
+    maxNodeCount: 200,
+    maxExecutedSteps: 2000,
+  };
+
+  if (triggerType === 'cron') {
+    return {
+      schemaVersion: '2.0',
+      flowCode: '',
+      name: '',
+      triggerType: 'cron',
+      tags: [],
+      description: '',
+      settings,
+      trigger: {
+        id: 'cron_trigger_1',
+        name: '',
+        type: 'cron_trigger',
+        config: {
+          cronExpression: '*/15 * * * *',
+          timeZone: 'Asia/Shanghai',
+          enabled: true,
+          concurrencyPolicy: 'skip',
+          maxQueueSize: 3,
+          maxConcurrency: 1,
+          misfirePolicy: 'ignore',
+          misfireGraceSeconds: 60,
+        },
+      },
+      steps: [],
+      response: null,
+    };
+  }
+
+  const isSelectedApi = triggerType === 'api';
+  return {
+    schemaVersion: '2.0',
+    flowCode: '',
+    name: '',
+    triggerType: 'api',
+    tags: [],
+    description: '',
+    settings,
+    trigger: {
+      id: isSelectedApi ? 'api_trigger_1' : 'trigger_1',
+      name: '',
+      type: 'api_trigger',
+      config: {
+        method: 'POST',
+        path: '/v1/new_api',
+        parameters: [],
+        body: {
+          mode: 'raw',
+          contentType: 'application/json',
+          schema: { type: 'object', properties: {} },
+        },
+        auth: { type: 'none' },
+      },
+    },
+    steps: [],
+    response: isSelectedApi
       ? {
           id: 'api_response_1',
           name: '返回数据',
@@ -525,6 +613,223 @@ export function countScriptModuleReferences(store: ApiCenterStore, moduleCode: s
     if (mod.deps.some((d) => d.type === 'script_module' && d.ref === moduleCode)) count += 1;
   }
   return count;
+}
+
+const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function countAllNodes(dsl: FlowDefinition): number {
+  let count = 1 + (dsl.response ? 1 : 0);
+  const walk = (nodes: FlowNode[]) => {
+    for (const n of nodes) {
+      count += 1;
+      for (const list of getChildStepArrays(n)) walk(list);
+    }
+  };
+  walk(dsl.steps);
+  return count;
+}
+
+export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
+  const diags: ValidationDiagnostic[] = [];
+  const seenIds = new Set<string>();
+  const idRe = /^[a-zA-Z][a-zA-Z0-9_]{1,63}$/;
+
+  const checkId = (node: FlowNode) => {
+    if (!idRe.test(node.id)) {
+      diags.push({
+        severity: 'error',
+        nodeId: node.id,
+        fieldPath: 'id',
+        code: 'DSL_INVALID_NODE_ID',
+        message: `节点 ID "${node.id}" 须匹配 ^[a-zA-Z][a-zA-Z0-9_]{1,63}$`,
+      });
+    }
+    if (seenIds.has(node.id)) {
+      diags.push({
+        severity: 'error',
+        nodeId: node.id,
+        fieldPath: 'id',
+        code: 'DSL_DUPLICATE_NODE_ID',
+        message: `节点 ID "${node.id}" 重复`,
+      });
+    }
+    seenIds.add(node.id);
+  };
+
+  checkId(dsl.trigger);
+  if (dsl.trigger.type === 'api_trigger') {
+    const p = dsl.trigger.config.path || '';
+    if (!p.startsWith('/')) {
+      diags.push({
+        severity: 'error',
+        nodeId: dsl.trigger.id,
+        fieldPath: 'config.path',
+        code: 'DSL_INVALID_PATH',
+        message: '请求路径必须以 / 开头',
+      });
+    }
+    if (p.startsWith('/api-center') || p.startsWith('/health')) {
+      diags.push({
+        severity: 'error',
+        nodeId: dsl.trigger.id,
+        fieldPath: 'config.path',
+        code: 'DSL_RESERVED_PATH',
+        message: '路径不能使用保留前缀 /api-center 或 /health',
+      });
+    }
+    if (p.includes('..')) {
+      diags.push({
+        severity: 'error',
+        nodeId: dsl.trigger.id,
+        fieldPath: 'config.path',
+        code: 'DSL_INVALID_PATH',
+        message: '路径不能包含 ".."',
+      });
+    }
+  } else {
+    const parts = (dsl.trigger.config.cronExpression || '').trim().split(/\s+/);
+    if (parts.length < 5 || parts.length > 6) {
+      diags.push({
+        severity: 'error',
+        nodeId: dsl.trigger.id,
+        fieldPath: 'config.cronExpression',
+        code: 'DSL_INVALID_CRON',
+        message: 'Cron 表达式须为 5 位或 6 位',
+      });
+    }
+  }
+
+  if (dsl.response) checkId(dsl.response);
+
+  const walk = (
+    nodes: FlowNode[],
+    depth: number,
+    inTx: boolean,
+    loopAliases: Set<string>,
+    declaredVars: Set<string>,
+  ) => {
+    if (depth > (dsl.settings.maxNestingDepth || 16)) {
+      diags.push({
+        severity: 'error',
+        nodeId: nodes[0]?.id ?? dsl.trigger.id,
+        code: 'DSL_MAX_DEPTH_EXCEEDED',
+        message: `超过最大嵌套深度 ${dsl.settings.maxNestingDepth}`,
+      });
+    }
+    const localVars = new Set(declaredVars);
+    for (const node of nodes) {
+      checkId(node);
+      if (node.disabled) continue;
+
+      if (node.type === 'var_declare') {
+        const schema = getVarDeclareSchema(node);
+        for (const varName of Object.keys(schema.properties ?? {})) {
+          if (!varName || !IDENTIFIER_RE.test(varName)) {
+            diags.push({
+              severity: 'error',
+              nodeId: node.id,
+              code: 'DSL_INVALID_VAR_NAME',
+              message: `变量名 "${varName}" 不合法`,
+            });
+          } else if (varName === '__error') {
+            diags.push({
+              severity: 'error',
+              nodeId: node.id,
+              code: 'DSL_RESERVED_VAR_NAME',
+              message: '变量名不能使用保留名 __error',
+            });
+          } else if (localVars.has(varName)) {
+            diags.push({
+              severity: 'warning',
+              nodeId: node.id,
+              code: 'DSL_DUPLICATE_VAR',
+              message: `变量 "${varName}" 在当前作用域重复声明`,
+            });
+          }
+          localVars.add(varName);
+        }
+      }
+
+      if (node.type === 'parallel') {
+        if (inTx) {
+          diags.push({
+            severity: 'error',
+            nodeId: node.id,
+            code: 'DSL_PARALLEL_IN_TX',
+            message: 'db_transaction 内严禁嵌套 parallel',
+          });
+        }
+        if (node.config.branches.length < 2) {
+          diags.push({
+            severity: 'error',
+            nodeId: node.id,
+            code: 'DSL_PARALLEL_BRANCHES',
+            message: '并行分支至少需要 2 条支路',
+          });
+        }
+        for (const b of node.config.branches) {
+          walk(b.steps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+        }
+      } else if (node.type === 'condition') {
+        for (const b of node.config.branches) {
+          walk(b.steps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+        }
+      } else if (node.type === 'foreach') {
+        const nextAliases = new Set(loopAliases);
+        if (nextAliases.has(node.config.itemAlias) || nextAliases.has(node.config.indexAlias)) {
+          diags.push({
+            severity: 'error',
+            nodeId: node.id,
+            code: 'DSL_LOOP_ALIAS_CONFLICT',
+            message: `循环别名 ${node.config.itemAlias}/${node.config.indexAlias} 与外层循环冲突`,
+          });
+        }
+        nextAliases.add(node.config.itemAlias);
+        nextAliases.add(node.config.indexAlias);
+        walk(node.config.steps, depth + 1, inTx, nextAliases, new Set(localVars));
+      } else if (node.type === 'while') {
+        const nextAliases = new Set(loopAliases);
+        if (nextAliases.has(node.config.indexAlias)) {
+          diags.push({
+            severity: 'error',
+            nodeId: node.id,
+            code: 'DSL_LOOP_ALIAS_CONFLICT',
+            message: `循环索引别名 ${node.config.indexAlias} 与外层循环冲突`,
+          });
+        }
+        nextAliases.add(node.config.indexAlias);
+        walk(node.config.steps, depth + 1, inTx, nextAliases, new Set(localVars));
+      } else if (node.type === 'try_catch') {
+        walk(node.config.trySteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+        walk(node.config.catchSteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+        walk(node.config.finallySteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+      } else if (node.type === 'db_transaction') {
+        if (!node.config.connectionCode) {
+          diags.push({
+            severity: 'error',
+            nodeId: node.id,
+            code: 'DSL_MISSING_CONNECTION',
+            message: '数据库事务必须绑定读写数据库连接',
+          });
+        }
+        walk(node.config.steps, depth + 1, true, new Set(loopAliases), new Set(localVars));
+      }
+    }
+  };
+
+  walk(dsl.steps, 1, false, new Set(), new Set());
+
+  const total = countAllNodes(dsl);
+  if (total > (dsl.settings.maxNodeCount || 200)) {
+    diags.push({
+      severity: 'error',
+      nodeId: dsl.trigger.id,
+      code: 'DSL_MAX_NODES_EXCEEDED',
+      message: `节点总数 ${total} 超过上限 ${dsl.settings.maxNodeCount}`,
+    });
+  }
+
+  return diags;
 }
 
 export function validateFlowWithStore(
@@ -1678,24 +1983,315 @@ module.exports = { formatOrderSummary };`;
 
   return {
     nodeDescriptors: [
-      { type: 'api_trigger', label: 'API 请求', category: 'entry', categoryLabel: '出入口', description: 'HTTP 动态路由入口', isContainer: false, isAnchored: true, supportsErrorPolicy: false },
-      { type: 'cron_trigger', label: '定时触发', category: 'entry', categoryLabel: '出入口', description: 'Cron 定时任务入口', isContainer: false, isAnchored: true, supportsErrorPolicy: false },
-      { type: 'api_response', label: '返回数据', category: 'entry', categoryLabel: '出入口', description: 'API 最终响应出口', isContainer: false, isAnchored: true, supportsErrorPolicy: false },
-      { type: 'var_declare', label: '创建变量', category: 'data', categoryLabel: '变量与数据', description: '以对象树形式声明流程变量属性', isContainer: false, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'var_assign', label: '设置变量', category: 'data', categoryLabel: '变量与数据', description: '更新已声明变量或嵌套子路径', isContainer: false, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'list_op', label: '数组操作', category: 'data', categoryLabel: '变量与数据', description: 'filter / map / distinct / sort / slice 等 9 种算子', isContainer: false, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'json_transform', label: '数据映射', category: 'data', categoryLabel: '变量与数据', description: 'JSON 结构化映射、解析与序列化', isContainer: false, isAnchored: false, supportsErrorPolicy: true },
-      { type: 'condition', label: '条件分支', category: 'control', categoryLabel: '流程控制', description: '多分支条件判断与默认兜底分支', isContainer: true, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'foreach', label: '遍历循环', category: 'control', categoryLabel: '流程控制', description: '遍历数组并注入顶层 item / index 别名', isContainer: true, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'while', label: '条件循环', category: 'control', categoryLabel: '流程控制', description: '按布尔表达式循环，内置最大次数防死循环', isContainer: true, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'parallel', label: '并行分支', category: 'control', categoryLabel: '流程控制', description: '多路并发执行并在底部汇合输出', isContainer: true, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'try_catch', label: '异常捕获', category: 'control', categoryLabel: '流程控制', description: 'try / catch / finally 分区容错与 vars.__error', isContainer: true, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'throw_error', label: '自定义异常', category: 'control', categoryLabel: '流程控制', description: '主动抛出业务错误码与 HTTP 状态码', isContainer: false, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'early_return', label: '提前返回', category: 'control', categoryLabel: '流程控制', description: 'API 与 Cron 双模式可用的短路返回', isContainer: false, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'http_request', label: 'HTTP 请求', category: 'external', categoryLabel: '外部与事务', description: '直连或复用 HTTP 连接器发起远程调用', isContainer: false, isAnchored: false, supportsErrorPolicy: true },
-      { type: 'connector_invoke', label: '调用连接器', category: 'external', categoryLabel: '外部与事务', description: '执行连接器动作或强制参数化内联 SQL', isContainer: false, isAnchored: false, supportsErrorPolicy: true },
-      { type: 'db_transaction', label: '数据库事务', category: 'external', categoryLabel: '外部与事务', description: 'ACID 事务容器，异常自动回滚', isContainer: true, isAnchored: false, supportsErrorPolicy: false },
-      { type: 'cache_op', label: '缓存读写', category: 'external', categoryLabel: '外部与事务', description: 'get / set / del / incr / expire 缓存操作', isContainer: false, isAnchored: false, supportsErrorPolicy: true },
+      {
+        type: 'api_trigger',
+        label: 'HTTP 接口',
+        category: 'entry',
+        categoryLabel: '出入口',
+        description: '对外暴露动态 HTTP 路由，接收请求参数与请求体，执行编排并返回响应数据',
+        isContainer: false,
+        isAnchored: true,
+        supportsErrorPolicy: false,
+      },
+      {
+        type: 'cron_trigger',
+        label: 'Cron 定时任务',
+        category: 'entry',
+        categoryLabel: '出入口',
+        description: '按 Cron 表达式周期自动调度执行，适用于数据同步、定时清理与巡检任务',
+        isContainer: false,
+        isAnchored: true,
+        supportsErrorPolicy: false,
+      },
+      {
+        type: 'api_response',
+        label: '返回数据',
+        category: 'entry',
+        categoryLabel: '出入口',
+        description: 'API 最终响应出口',
+        isContainer: false,
+        isAnchored: true,
+        supportsErrorPolicy: false,
+      },
+      {
+        type: 'var_declare',
+        label: '创建变量',
+        category: 'data',
+        categoryLabel: '变量与数据',
+        description: '以对象树形式声明流程变量属性',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          schema: {
+            type: 'object',
+            properties: {},
+          },
+        },
+      },
+      {
+        type: 'var_assign',
+        label: '设置变量',
+        category: 'data',
+        categoryLabel: '变量与数据',
+        description: '更新已声明变量或嵌套子路径',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          assignments: [
+            {
+              targetPath: '',
+              value: { sourceType: 'const', value: '' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'list_op',
+        label: '数组操作',
+        category: 'data',
+        categoryLabel: '变量与数据',
+        description: 'filter / map / distinct / sort / slice 等 9 种算子',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          source: { sourceType: 'const', value: [] },
+          operation: 'filter',
+          itemAlias: 'item',
+          indexAlias: 'index',
+          predicateExpr: 'Boolean(item)',
+        },
+      },
+      {
+        type: 'json_transform',
+        label: '数据映射',
+        category: 'data',
+        categoryLabel: '变量与数据',
+        description: 'JSON 结构化映射、解析与序列化',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: true,
+        defaultConfig: {
+          mode: 'mapping',
+          targetSchema: { type: 'object', properties: {} },
+          mapping: { sourceType: 'object', properties: {} },
+        },
+      },
+      {
+        type: 'condition',
+        label: '条件分支',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '多分支条件判断与默认兜底分支',
+        isContainer: true,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          branches: [
+            {
+              id: 'branch_1',
+              label: '条件分支 1',
+              isDefault: false,
+              mode: 'rules',
+              logic: 'and',
+              rules: [
+                {
+                  left: { sourceType: 'const', value: '' },
+                  operator: 'is_not_empty',
+                },
+              ],
+              steps: [],
+            },
+            {
+              id: 'branch_default',
+              label: '默认分支',
+              isDefault: true,
+              mode: 'rules',
+              steps: [],
+            },
+          ],
+        },
+      },
+      {
+        type: 'foreach',
+        label: '遍历循环',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '遍历数组并注入顶层 item / index 别名',
+        isContainer: true,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          source: { sourceType: 'const', value: [] },
+          itemAlias: 'item',
+          indexAlias: 'index',
+          maxIterations: 1000,
+          steps: [],
+        },
+      },
+      {
+        type: 'while',
+        label: '条件循环',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '按布尔表达式循环，内置最大次数防死循环',
+        isContainer: true,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          conditionExpr: 'iterIndex < 3',
+          indexAlias: 'iterIndex',
+          maxIterations: 100,
+          onMaxIterations: 'break',
+          steps: [],
+        },
+      },
+      {
+        type: 'parallel',
+        label: '并行分支',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '多路并发执行并在底部汇合输出',
+        isContainer: true,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          failStrategy: 'fail_fast',
+          maxConcurrency: 8,
+          branches: [
+            { id: 'par_1', name: '并行支路 1', steps: [] },
+            { id: 'par_2', name: '并行支路 2', steps: [] },
+          ],
+        },
+      },
+      {
+        type: 'try_catch',
+        label: '异常捕获',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: 'try / catch / finally 分区容错与 vars.__error',
+        isContainer: true,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          catchErrorCodes: [],
+          trySteps: [],
+          catchSteps: [],
+          finallySteps: [],
+        },
+      },
+      {
+        type: 'throw_error',
+        label: '自定义异常',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '主动抛出业务错误码与 HTTP 状态码',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          errorCode: 'BIZ_INVALID_PARAM',
+          httpStatusCode: 400,
+          message: { sourceType: 'const', value: '业务校验失败' },
+          retryable: false,
+        },
+      },
+      {
+        type: 'early_return',
+        label: '提前返回',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: 'API 与 Cron 双模式可用的短路返回',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfigByTrigger: {
+          api: {
+            statusCode: { sourceType: 'const', value: 200 },
+            contentType: 'application/json',
+            bodyMode: 'json',
+            headers: {},
+            body: { sourceType: 'object', properties: { ok: { sourceType: 'const', value: true } } },
+          },
+          cron: {
+            status: 'success',
+            reason: { sourceType: 'const', value: '满足提前退出条件' },
+          },
+        },
+      },
+      {
+        type: 'http_request',
+        label: 'HTTP 请求',
+        category: 'external',
+        categoryLabel: '外部与事务',
+        description: '直连或复用 HTTP 连接器发起远程调用',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: true,
+        defaultConfig: {
+          connectionCode: null,
+          method: 'GET',
+          url: { sourceType: 'const', value: 'https://httpbin.org/get' },
+          timeoutMs: 10000,
+          failOnHttpError: true,
+          successStatusCodes: [200, 201, 204],
+          headers: {},
+          query: {},
+          bodyMode: 'none',
+          body: null,
+          outputSchema: { type: 'object', properties: {} },
+        },
+      },
+      {
+        type: 'connector_invoke',
+        label: '调用连接器',
+        category: 'external',
+        categoryLabel: '外部与事务',
+        description: '执行连接器动作或强制参数化内联 SQL',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: true,
+        defaultConfig: {
+          mode: 'action',
+          connectionCode: '',
+          actionCode: '',
+          inputs: {},
+        },
+      },
+      {
+        type: 'db_transaction',
+        label: '数据库事务',
+        category: 'external',
+        categoryLabel: '外部与事务',
+        description: 'ACID 事务容器，异常自动回滚',
+        isContainer: true,
+        isAnchored: false,
+        supportsErrorPolicy: false,
+        defaultConfig: {
+          connectionCode: '',
+          isolationLevel: 'read_committed',
+          steps: [],
+        },
+      },
+      {
+        type: 'cache_op',
+        label: '缓存读写',
+        category: 'external',
+        categoryLabel: '外部与事务',
+        description: 'get / set / del / incr / expire 缓存操作',
+        isContainer: false,
+        isAnchored: false,
+        supportsErrorPolicy: true,
+        defaultConfig: {
+          connectionCode: null,
+          operation: 'get',
+          key: { sourceType: 'script', expression: '`cache:${request.path.tenantCode}`' },
+          serialization: 'json',
+          ttlSeconds: 300,
+        },
+      },
     ],
     groups: [
       { groupId: 'grp_core', parentId: null, name: '核心业务接口', sortOrder: 1, flowCount: 1 },
@@ -1712,6 +2308,16 @@ module.exports = { formatOrderSummary };`;
         title: 'MySQL',
         description: '连接 MySQL 关系型数据库，支持参数化查询与事务编排',
         defaultPort: 3306,
+        defaultGroupName: '核心业务',
+        defaultConfig: {
+          host: '127.0.0.1',
+          port: 3306,
+          database: 'app_db',
+          username: 'root',
+          readOnly: false,
+        },
+        namePlaceholder: '例如：ERP 订单生产库',
+        codePlaceholder: 'erp_mysql',
         keywords: ['mysql', 'sql', 'db', 'database'],
       },
       {
@@ -1722,6 +2328,15 @@ module.exports = { formatOrderSummary };`;
         title: 'Redis',
         description: '高性能键值缓存读写、限流计数与同步水位管理',
         defaultPort: 6379,
+        defaultGroupName: '基础设施',
+        defaultConfig: {
+          host: '127.0.0.1',
+          port: 6379,
+          database: 0,
+          keyPrefix: 'ac:',
+        },
+        namePlaceholder: '例如：共享业务缓存',
+        codePlaceholder: 'shared_redis',
         keywords: ['redis', 'cache', 'kv'],
       },
       {
@@ -1732,6 +2347,18 @@ module.exports = { formatOrderSummary };`;
         title: 'HTTP',
         description: '对接对外提供 HTTP / REST API 的业务系统与开放网关',
         defaultPort: 443,
+        defaultGroupName: '外部系统',
+        defaultConfig: {
+          baseUrl: 'https://api.example.com',
+          timeoutMs: 8000,
+          authType: 'bearer',
+        },
+        authOptions: [
+          { value: 'bearer', label: 'Bearer Token' },
+          { value: 'none', label: '无认证' },
+        ],
+        namePlaceholder: '例如：CRM 开放接口',
+        codePlaceholder: 'crm_api',
         keywords: ['http', 'https', 'rest', 'api', 'webhook'],
       },
     ],
@@ -2134,6 +2761,35 @@ module.exports = { formatOrderSummary };`;
       blockedCidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16'],
       maxRedirects: 3,
       updatedAt: ago(100),
+      templateDefaults: {
+        apiTemplate: {
+          enabled: true,
+          httpStatus: 200,
+          contentType: 'application/json',
+          bodyTemplate: JSON.stringify(
+            { code: 0, message: 'ok', data: '{{data}}', traceId: '{{traceId}}' },
+            null,
+            2,
+          ),
+        },
+        errorTemplate: {
+          enabled: true,
+          forceHttpStatus: null,
+          contentType: 'application/json',
+          bodyTemplate: JSON.stringify(
+            { code: '{{error.code}}', message: '{{error.message}}', traceId: '{{traceId}}' },
+            null,
+            2,
+          ),
+        },
+        contentTypeOptions: [
+          { value: 'application/json', label: 'application/json' },
+          { value: 'text/plain', label: 'text/plain' },
+          { value: 'application/xml', label: 'application/xml' },
+        ],
+        apiTemplateVars: ['{{data}}', '{{traceId}}', '{{timestamp}}'],
+        errorTemplateVars: ['{{error.code}}', '{{error.message}}', '{{traceId}}', '{{error.status}}'],
+      },
     },
     adminSecret: {
       hash: null,

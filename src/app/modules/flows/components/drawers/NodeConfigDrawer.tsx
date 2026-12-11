@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, Trash2, X } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { previewCronNextRuns } from '../../api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
+import { useClipboard } from '@/app/shared/composables/useClipboard';
 import { ANCHORED_TYPES, collectAvailableVariables } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import type {
@@ -71,9 +72,16 @@ export function NodeConfigDrawer({
   readOnly = false,
   autoFocusName = false,
 }: NodeConfigDrawerProps) {
-  const [cronPreview, setCronPreview] = useState<string[]>([]);
-  const [copiedId, setCopiedId] = useState(false);
-  const [editingId, setEditingId] = useState(false);
+  const nodeIdentity = `${node.id}:${node.type}`;
+  const [cronPreviewState, setCronPreviewState] = useState<{
+    key: string;
+    runs: string[];
+  } | null>(null);
+  const [editingIdKey, setEditingIdKey] = useState<string | null>(null);
+  const { copied: copiedId, copy: copyNodeId } = useClipboard(1200);
+
+  const cronPreview = cronPreviewState?.key === nodeIdentity ? cronPreviewState.runs : [];
+  const editingId = editingIdKey === nodeIdentity;
 
   const nodeTypeLabel = useMemo(
     () => nodeDescriptors.find((d) => d.type === node.type)?.label ?? node.type,
@@ -88,11 +96,6 @@ export function NodeConfigDrawer({
   const isAnchored = ANCHORED_TYPES.has(node.type);
   const { Icon, bg } = getNodeVisual(node.type);
 
-  useEffect(() => {
-    setCronPreview([]);
-    setEditingId(false);
-  }, [node.id, node.type]);
-
   const mutate = (fn: (draft: FlowNode) => void) => {
     if (readOnly) return;
     onUpdateNode(node.id, fn);
@@ -101,11 +104,8 @@ export function NodeConfigDrawer({
   const previewCron = async (expr: string) => {
     const timeZone = node.type === 'cron_trigger' ? node.config.timeZone : 'Asia/Shanghai';
     try {
-      const res = await apiRequest<{ nextRuns: string[] }>('/cron-jobs/preview-next-runs', {
-        method: 'POST',
-        body: { cronExpression: expr, timeZone, count: 5 },
-      });
-      setCronPreview(res.nextRuns);
+      const res = await previewCronNextRuns(expr, timeZone, 5);
+      setCronPreviewState({ key: nodeIdentity, runs: res.nextRuns });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -163,9 +163,9 @@ export function NodeConfigDrawer({
                   size="sm"
                   value={node.id}
                   autoFocus
-                  onBlur={() => setEditingId(false)}
+                  onBlur={() => setEditingIdKey(null)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === 'Escape') setEditingId(false);
+                    if (e.key === 'Enter' || e.key === 'Escape') setEditingIdKey(null);
                   }}
                   onChange={(e) =>
                     mutate((d) => {
@@ -179,11 +179,9 @@ export function NodeConfigDrawer({
                   type="button"
                   onClick={() => {
                     if (!readOnly && !isAnchored) {
-                      setEditingId(true);
+                      setEditingIdKey(nodeIdentity);
                     } else {
-                      navigator.clipboard.writeText(node.id);
-                      setCopiedId(true);
-                      setTimeout(() => setCopiedId(false), 1200);
+                      copyNodeId(node.id);
                     }
                   }}
                   className="inline-flex items-center gap-1 rounded px-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -253,7 +251,9 @@ export function NodeConfigDrawer({
       <ScrollArea className="min-h-0 flex-1">
         <div className="px-4 py-4 text-xs">
           <fieldset disabled={readOnly} className="min-w-0 space-y-5 disabled:opacity-95">
-            {node.type === 'api_trigger' && <ApiTriggerForm {...commonProps} node={node} />}
+            {node.type === 'api_trigger' && (
+              <ApiTriggerForm key={`${node.id}:${readOnly}`} {...commonProps} node={node} />
+            )}
             {node.type === 'cron_trigger' && (
               <CronTriggerForm {...commonProps} node={node} cronPreview={cronPreview} />
             )}
@@ -262,7 +262,9 @@ export function NodeConfigDrawer({
             {node.type === 'http_request' && <HttpRequestForm {...commonProps} node={node} />}
             {node.type === 'db_transaction' && <DbTransactionForm {...commonProps} node={node} />}
             {node.type === 'cache_op' && <CacheOpForm {...commonProps} node={node} />}
-            {node.type === 'var_declare' && <VarDeclareForm {...commonProps} node={node} />}
+            {node.type === 'var_declare' && (
+              <VarDeclareForm key={`${node.id}:${readOnly}`} {...commonProps} node={node} />
+            )}
             {node.type === 'var_assign' && <VarAssignForm {...commonProps} node={node} />}
             {node.type === 'list_op' && <ListOpForm {...commonProps} node={node} />}
             {node.type === 'json_transform' && <JsonTransformForm {...commonProps} node={node} />}

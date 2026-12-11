@@ -1,15 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, PackagePlus, Search, Settings, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Check, Copy, Search, Settings, Trash2 } from 'lucide-react';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button, buttonVariants } from '@/app/shared/components/ui/button';
 import { Checkbox } from '@/app/shared/components/ui/checkbox';
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/app/shared/components/ui/dialog';
 import { Input } from '@/app/shared/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/app/shared/components/ui/popover';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
@@ -27,7 +20,7 @@ import type {
   ScriptModuleDto,
 } from '@/app/shared/types/apicenter';
 
-export interface ScriptCatalogCandidate {
+interface ScriptCatalogCandidate {
   key: string;
   type: 'script_module' | 'js_package';
   identifier: string;
@@ -36,7 +29,7 @@ export interface ScriptCatalogCandidate {
   ref: ScriptImportRef;
 }
 
-export function getScriptImportKey(ref: ScriptImportRef): string {
+function getScriptImportKey(ref: ScriptImportRef): string {
   return ref.type === 'script_module' ? `mod:${ref.moduleCode}` : `pkg:${ref.packageName}`;
 }
 
@@ -56,7 +49,7 @@ export function moduleDepsToImportRefs(deps: ScriptModuleDep[]): ScriptImportRef
   );
 }
 
-export function buildScriptImportCatalog(
+function buildScriptImportCatalog(
   scriptModules: ScriptModuleDto[],
   jsPackages: JsPackageDto[],
   excludeModuleCode?: string,
@@ -122,7 +115,7 @@ export function buildScriptCompletionContext(
   };
 }
 
-export function buildScriptInsertSnippet(
+function buildScriptInsertSnippet(
   identifier: string,
   insertFormat: 'identifier' | 'require',
 ): string {
@@ -410,73 +403,5 @@ export function ScriptDependencyManager({
         </div>
       </ScrollArea>
     </div>
-  );
-}
-
-interface ScriptDependencyDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  title?: string;
-  imports: ScriptImportRef[];
-  scriptModules: ScriptModuleDto[];
-  jsPackages: JsPackageDto[];
-  excludeModuleCode?: string;
-  insertFormat?: 'identifier' | 'require';
-  onConfirm: (nextImports: ScriptImportRef[]) => void;
-}
-
-export function ScriptDependencyDialog({
-  open,
-  onOpenChange,
-  title = '引用共享脚本与依赖包',
-  imports,
-  scriptModules,
-  jsPackages,
-  excludeModuleCode,
-  insertFormat = 'identifier',
-  onConfirm,
-}: ScriptDependencyDialogProps) {
-  const [draftImports, setDraftImports] = useState<ScriptImportRef[]>(imports);
-
-  useEffect(() => {
-    if (open) setDraftImports(imports);
-  }, [open, imports]);
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <div className="flex items-center gap-2">
-            <PackagePlus className="h-4 w-4 text-primary" />
-            <DialogTitle>{title}</DialogTitle>
-          </div>
-        </DialogHeader>
-
-        <ScriptDependencyManager
-          imports={draftImports}
-          scriptModules={scriptModules}
-          jsPackages={jsPackages}
-          excludeModuleCode={excludeModuleCode}
-          insertFormat={insertFormat}
-          onChange={setDraftImports}
-          listMaxHeightClass="max-h-72"
-        />
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              onConfirm(draftImports);
-              onOpenChange(false);
-            }}
-          >
-            确认
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

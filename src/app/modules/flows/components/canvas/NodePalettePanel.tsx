@@ -36,11 +36,11 @@ interface NodePalettePanelProps {
   onSetDraggingSource: (source: DragSource | null) => void;
 }
 
-const CATEGORY_META = [
-  { key: 'data', label: '变量与数据', Icon: Layers, accent: 'text-sky-600' },
-  { key: 'control', label: '流程控制', Icon: GitBranch, accent: 'text-violet-600' },
-  { key: 'external', label: '外部与事务', Icon: Database, accent: 'text-emerald-600' },
-] as const;
+const CATEGORY_VISUALS: Record<string, { Icon: typeof Layers; accent: string }> = {
+  data: { Icon: Layers, accent: 'text-sky-600' },
+  control: { Icon: GitBranch, accent: 'text-violet-600' },
+  external: { Icon: Database, accent: 'text-emerald-600' },
+};
 
 export function NodePalettePanel({
   dsl,
@@ -51,39 +51,56 @@ export function NodePalettePanel({
   onSetDraggingSource,
 }: NodePalettePanelProps) {
   const [search, setSearch] = useState('');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({
-    data: true,
-    control: true,
-    external: true,
-  });
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const isSearching = search.trim().length > 0;
   const query = search.trim().toLowerCase();
 
+  const categoryKeys = useMemo(() => {
+    const seen: string[] = [];
+    for (const d of descriptors) {
+      if (d.isAnchored) continue;
+      if (!seen.includes(d.category)) seen.push(d.category);
+    }
+    return seen;
+  }, [descriptors]);
+
   const groups = useMemo(() => {
-    return CATEGORY_META.map((meta) => {
-      const items = descriptors.filter((d) => {
-        if (d.isAnchored || d.category !== meta.key) return false;
-        if (!query) return true;
-        return (
-          d.label.toLowerCase().includes(query) ||
-          d.type.toLowerCase().includes(query) ||
-          d.description.toLowerCase().includes(query)
-        );
-      });
-      return { ...meta, items };
-    }).filter((g) => !isSearching || g.items.length > 0);
+    const map = new Map<
+      string,
+      { key: string; label: string; Icon: typeof Layers; accent: string; items: NodeDescriptorDto[] }
+    >();
+    for (const d of descriptors) {
+      if (d.isAnchored) continue;
+      if (!map.has(d.category)) {
+        const visual = CATEGORY_VISUALS[d.category] ?? { Icon: Layers, accent: 'text-slate-600' };
+        map.set(d.category, {
+          key: d.category,
+          label: d.categoryLabel,
+          Icon: visual.Icon,
+          accent: visual.accent,
+          items: [],
+        });
+      }
+      if (
+        !query ||
+        d.label.toLowerCase().includes(query) ||
+        d.type.toLowerCase().includes(query) ||
+        d.description.toLowerCase().includes(query)
+      ) {
+        map.get(d.category)!.items.push(d);
+      }
+    }
+    return Array.from(map.values()).filter((g) => !isSearching || g.items.length > 0);
   }, [descriptors, isSearching, query]);
 
-  const allExpanded = CATEGORY_META.every((c) => expanded[c.key]);
+  const allExpanded = categoryKeys.every((key) => !collapsed[key]);
 
   const toggleAll = () => {
-    const next = !allExpanded;
-    setExpanded({
-      data: next,
-      control: next,
-      external: next,
-    });
+    const nextCollapsed = allExpanded;
+    const nextState: Record<string, boolean> = {};
+    for (const key of categoryKeys) nextState[key] = nextCollapsed;
+    setCollapsed(nextState);
   };
 
   const targetSummary = activeInsertTarget
@@ -159,13 +176,13 @@ export function NodePalettePanel({
           ) : (
             <div className="space-y-1">
               {groups.map((grp) => {
-                const isOpen = isSearching ? true : Boolean(expanded[grp.key]);
+                const isOpen = isSearching ? true : !collapsed[grp.key];
                 const GroupIcon = grp.Icon;
                 return (
                   <div key={grp.key} className="select-none">
                     <button
                       type="button"
-                      onClick={() => setExpanded((prev) => ({ ...prev, [grp.key]: !prev[grp.key] }))}
+                      onClick={() => setCollapsed((prev) => ({ ...prev, [grp.key]: !prev[grp.key] }))}
                       className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs font-semibold text-foreground hover:bg-muted/70"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">

@@ -12,8 +12,8 @@ import type {
   FlowNode,
   FlowNodeType,
   GlobalVariableDto,
+  NodeDescriptorDto,
   ProjectedNodeState,
-  ValidationDiagnostic,
   VarDeclareNode,
   VariableTreeNode,
 } from '../types/apicenter';
@@ -24,7 +24,7 @@ export const ANCHORED_TYPES = new Set<FlowNodeType>([
   'api_response',
 ]);
 
-export const CONTAINER_TYPES = new Set<FlowNodeType>([
+const CONTAINER_TYPES = new Set<FlowNodeType>([
   'condition',
   'foreach',
   'while',
@@ -33,22 +33,15 @@ export const CONTAINER_TYPES = new Set<FlowNodeType>([
   'db_transaction',
 ]);
 
-export const ERROR_POLICY_TYPES = new Set<FlowNodeType>([
-  'json_transform',
-  'http_request',
-  'connector_invoke',
-  'cache_op',
-]);
-
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-export function formatPropertyAccess(parentPath: string, key: string): string {
+function formatPropertyAccess(parentPath: string, key: string): string {
   if (IDENTIFIER_RE.test(key)) return `${parentPath}.${key}`;
   const escaped = key.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   return `${parentPath}['${escaped}']`;
 }
 
-export function generateNodeId(prefix: string, dsl: FlowDefinition): string {
+function generateNodeId(prefix: string, dsl: FlowDefinition): string {
   const existing = new Set<string>();
   existing.add(dsl.trigger.id);
   if (dsl.response) existing.add(dsl.response.id);
@@ -99,7 +92,7 @@ export function findAnyNodeInDsl(dsl: FlowDefinition, id: string): FlowNode | nu
   return findNodeById(dsl.steps, id);
 }
 
-export function countAllNodes(dsl: FlowDefinition): number {
+function countAllNodes(dsl: FlowDefinition): number {
   let count = 1 + (dsl.response ? 1 : 0);
   const walk = (nodes: FlowNode[]) => {
     for (const n of nodes) {
@@ -328,230 +321,21 @@ export function getVarDeclareSchema(node: VarDeclareNode): DataSchemaNode {
   };
 }
 
-export function createDefaultNode(type: FlowNodeType, dsl: FlowDefinition): FlowNode {
-  const id = generateNodeId(type, dsl);
-  switch (type) {
-    case 'var_declare':
-      return {
-        id,
-        name: '创建变量',
-        type: 'var_declare',
-        config: {
-          schema: {
-            type: 'object',
-            properties: {},
-          },
-        },
-      };
-    case 'var_assign':
-      return {
-        id,
-        name: '设置变量',
-        type: 'var_assign',
-        config: {
-          assignments: [
-            {
-              targetPath: '',
-              value: { sourceType: 'const', value: '' },
-            },
-          ],
-        },
-      };
-    case 'list_op':
-      return {
-        id,
-        name: '数组操作',
-        type: 'list_op',
-        config: {
-          source: { sourceType: 'const', value: [] },
-          operation: 'filter',
-          itemAlias: 'item',
-          indexAlias: 'index',
-          predicateExpr: 'Boolean(item)',
-        },
-      };
-    case 'json_transform':
-      return {
-        id,
-        name: '数据映射',
-        type: 'json_transform',
-        config: {
-          mode: 'mapping',
-          targetSchema: { type: 'object', properties: {} },
-          mapping: { sourceType: 'object', properties: {} },
-        },
-      };
-    case 'condition':
-      return {
-        id,
-        name: '条件分支',
-        type: 'condition',
-        config: {
-          branches: [
-            {
-              id: 'branch_1',
-              label: '条件分支 1',
-              isDefault: false,
-              mode: 'rules',
-              logic: 'and',
-              rules: [
-                {
-                  left: { sourceType: 'const', value: '' },
-                  operator: 'is_not_empty',
-                },
-              ],
-              steps: [],
-            },
-            {
-              id: 'branch_default',
-              label: '默认分支',
-              isDefault: true,
-              mode: 'rules',
-              steps: [],
-            },
-          ],
-        },
-      };
-    case 'foreach':
-      return {
-        id,
-        name: '遍历循环',
-        type: 'foreach',
-        config: {
-          source: { sourceType: 'const', value: [] },
-          itemAlias: 'item',
-          indexAlias: 'index',
-          maxIterations: 1000,
-          steps: [],
-        },
-      };
-    case 'while':
-      return {
-        id,
-        name: '条件循环',
-        type: 'while',
-        config: {
-          conditionExpr: 'iterIndex < 3',
-          indexAlias: 'iterIndex',
-          maxIterations: 100,
-          onMaxIterations: 'break',
-          steps: [],
-        },
-      };
-    case 'parallel':
-      return {
-        id,
-        name: '并行分支',
-        type: 'parallel',
-        config: {
-          failStrategy: 'fail_fast',
-          maxConcurrency: 8,
-          branches: [
-            { id: 'par_1', name: '并行支路 1', steps: [] },
-            { id: 'par_2', name: '并行支路 2', steps: [] },
-          ],
-        },
-      };
-    case 'try_catch':
-      return {
-        id,
-        name: '异常捕获',
-        type: 'try_catch',
-        config: {
-          catchErrorCodes: [],
-          trySteps: [],
-          catchSteps: [],
-          finallySteps: [],
-        },
-      };
-    case 'throw_error':
-      return {
-        id,
-        name: '自定义异常',
-        type: 'throw_error',
-        config: {
-          errorCode: 'BIZ_INVALID_PARAM',
-          httpStatusCode: 400,
-          message: { sourceType: 'const', value: '业务校验失败' },
-          retryable: false,
-        },
-      };
-    case 'early_return':
-      return {
-        id,
-        name: '提前返回',
-        type: 'early_return',
-        config:
-          dsl.triggerType === 'api'
-            ? {
-                statusCode: { sourceType: 'const', value: 200 },
-                contentType: 'application/json',
-                bodyMode: 'json',
-                headers: {},
-                body: { sourceType: 'object', properties: { ok: { sourceType: 'const', value: true } } },
-              }
-            : {
-                status: 'success',
-                reason: { sourceType: 'const', value: '满足提前退出条件' },
-              },
-      };
-    case 'http_request':
-      return {
-        id,
-        name: 'HTTP 请求',
-        type: 'http_request',
-        config: {
-          connectionCode: null,
-          method: 'GET',
-          url: { sourceType: 'const', value: 'https://httpbin.org/get' },
-          timeoutMs: 10000,
-          failOnHttpError: true,
-          successStatusCodes: [200, 201, 204],
-          headers: {},
-          query: {},
-          bodyMode: 'none',
-          body: null,
-          outputSchema: { type: 'object', properties: {} },
-        },
-      };
-    case 'connector_invoke':
-      return {
-        id,
-        name: '调用连接器',
-        type: 'connector_invoke',
-        config: {
-          mode: 'action',
-          connectionCode: '',
-          actionCode: '',
-          inputs: {},
-        },
-      };
-    case 'db_transaction':
-      return {
-        id,
-        name: '数据库事务',
-        type: 'db_transaction',
-        config: {
-          connectionCode: '',
-          isolationLevel: 'read_committed',
-          steps: [],
-        },
-      };
-    case 'cache_op':
-    default:
-      return {
-        id,
-        name: '缓存读写',
-        type: 'cache_op',
-        config: {
-          connectionCode: null,
-          operation: 'get',
-          key: { sourceType: 'script', expression: '`cache:${request.path.tenantCode}`' },
-          serialization: 'json',
-          ttlSeconds: 300,
-        },
-      };
-  }
+export function instantiateNodeFromDescriptor(
+  descriptor: NodeDescriptorDto,
+  dsl: FlowDefinition,
+): FlowNode {
+  const id = generateNodeId(descriptor.type, dsl);
+  const rawConfig =
+    descriptor.defaultConfigByTrigger?.[dsl.triggerType] ??
+    descriptor.defaultConfig ??
+    {};
+  return {
+    id,
+    name: descriptor.label,
+    type: descriptor.type,
+    config: structuredClone(rawConfig),
+  } as FlowNode;
 }
 
 export function cloneNodeWithNewIds(node: FlowNode, dsl: FlowDefinition): FlowNode {
@@ -584,247 +368,7 @@ export function cloneNodeWithNewIds(node: FlowNode, dsl: FlowDefinition): FlowNo
   return cloned;
 }
 
-export function inferSchemaFromJson(sample: unknown): DataSchemaNode {
-  if (sample === null || sample === undefined) return { type: 'any' };
-  if (Array.isArray(sample)) {
-    if (sample.length === 0) return { type: 'array', items: { type: 'any' } };
-    const first = inferSchemaFromJson(sample[0]);
-    if (first.type === 'object') {
-      const mergedProps: Record<string, DataSchemaNode> = { ...(first.properties ?? {}) };
-      for (let i = 1; i < sample.length; i += 1) {
-        const cur = inferSchemaFromJson(sample[i]);
-        if (cur.type === 'object' && cur.properties) {
-          for (const [k, v] of Object.entries(cur.properties)) {
-            if (!mergedProps[k]) mergedProps[k] = v;
-            else if (mergedProps[k].type !== v.type) mergedProps[k] = { type: 'any' };
-          }
-        }
-      }
-      return { type: 'array', items: { type: 'object', properties: mergedProps } };
-    }
-    return { type: 'array', items: first };
-  }
-  switch (typeof sample) {
-    case 'string':
-      return { type: 'string' };
-    case 'boolean':
-      return { type: 'boolean' };
-    case 'number':
-      return { type: Number.isInteger(sample) ? 'integer' : 'number' };
-    case 'object': {
-      const properties: Record<string, DataSchemaNode> = {};
-      for (const [k, v] of Object.entries(sample as Record<string, unknown>)) {
-        properties[k] = inferSchemaFromJson(v);
-      }
-      return { type: 'object', properties };
-    }
-    default:
-      return { type: 'any' };
-  }
-}
 
-export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
-  const diags: ValidationDiagnostic[] = [];
-  const seenIds = new Set<string>();
-  const idRe = /^[a-zA-Z][a-zA-Z0-9_]{1,63}$/;
-
-  const checkId = (node: FlowNode) => {
-    if (!idRe.test(node.id)) {
-      diags.push({
-        severity: 'error',
-        nodeId: node.id,
-        fieldPath: 'id',
-        code: 'DSL_INVALID_NODE_ID',
-        message: `节点 ID "${node.id}" 须匹配 ^[a-zA-Z][a-zA-Z0-9_]{1,63}$`,
-      });
-    }
-    if (seenIds.has(node.id)) {
-      diags.push({
-        severity: 'error',
-        nodeId: node.id,
-        fieldPath: 'id',
-        code: 'DSL_DUPLICATE_NODE_ID',
-        message: `节点 ID "${node.id}" 重复`,
-      });
-    }
-    seenIds.add(node.id);
-  };
-
-  checkId(dsl.trigger);
-  if (dsl.trigger.type === 'api_trigger') {
-    const p = dsl.trigger.config.path || '';
-    if (!p.startsWith('/')) {
-      diags.push({
-        severity: 'error',
-        nodeId: dsl.trigger.id,
-        fieldPath: 'config.path',
-        code: 'DSL_INVALID_PATH',
-        message: '请求路径必须以 / 开头',
-      });
-    }
-    if (p.startsWith('/api-center') || p.startsWith('/health')) {
-      diags.push({
-        severity: 'error',
-        nodeId: dsl.trigger.id,
-        fieldPath: 'config.path',
-        code: 'DSL_RESERVED_PATH',
-        message: '路径不能使用保留前缀 /api-center 或 /health',
-      });
-    }
-    if (p.includes('..')) {
-      diags.push({
-        severity: 'error',
-        nodeId: dsl.trigger.id,
-        fieldPath: 'config.path',
-        code: 'DSL_INVALID_PATH',
-        message: '路径不能包含 ".."',
-      });
-    }
-  } else {
-    const parts = (dsl.trigger.config.cronExpression || '').trim().split(/\s+/);
-    if (parts.length < 5 || parts.length > 6) {
-      diags.push({
-        severity: 'error',
-        nodeId: dsl.trigger.id,
-        fieldPath: 'config.cronExpression',
-        code: 'DSL_INVALID_CRON',
-        message: 'Cron 表达式须为 5 位或 6 位',
-      });
-    }
-  }
-
-  if (dsl.response) checkId(dsl.response);
-
-  const walk = (
-    nodes: FlowNode[],
-    depth: number,
-    inTx: boolean,
-    loopAliases: Set<string>,
-    declaredVars: Set<string>,
-  ) => {
-    if (depth > (dsl.settings.maxNestingDepth || 16)) {
-      diags.push({
-        severity: 'error',
-        nodeId: nodes[0]?.id ?? dsl.trigger.id,
-        code: 'DSL_MAX_DEPTH_EXCEEDED',
-        message: `超过最大嵌套深度 ${dsl.settings.maxNestingDepth}`,
-      });
-    }
-    const localVars = new Set(declaredVars);
-    for (const node of nodes) {
-      checkId(node);
-      if (node.disabled) continue;
-
-      if (node.type === 'var_declare') {
-        const schema = getVarDeclareSchema(node);
-        for (const varName of Object.keys(schema.properties ?? {})) {
-          if (!varName || !IDENTIFIER_RE.test(varName)) {
-            diags.push({
-              severity: 'error',
-              nodeId: node.id,
-              code: 'DSL_INVALID_VAR_NAME',
-              message: `变量名 "${varName}" 不合法`,
-            });
-          } else if (varName === '__error') {
-            diags.push({
-              severity: 'error',
-              nodeId: node.id,
-              code: 'DSL_RESERVED_VAR_NAME',
-              message: '变量名不能使用保留名 __error',
-            });
-          } else if (localVars.has(varName)) {
-            diags.push({
-              severity: 'warning',
-              nodeId: node.id,
-              code: 'DSL_DUPLICATE_VAR',
-              message: `变量 "${varName}" 在当前作用域重复声明`,
-            });
-          }
-          localVars.add(varName);
-        }
-      }
-
-      if (node.type === 'parallel') {
-        if (inTx) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_PARALLEL_IN_TX',
-            message: 'db_transaction 内严禁嵌套 parallel',
-          });
-        }
-        if (node.config.branches.length < 2) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_PARALLEL_BRANCHES',
-            message: '并行分支至少需要 2 条支路',
-          });
-        }
-        for (const b of node.config.branches) {
-          walk(b.steps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-        }
-      } else if (node.type === 'condition') {
-        for (const b of node.config.branches) {
-          walk(b.steps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-        }
-      } else if (node.type === 'foreach') {
-        const nextAliases = new Set(loopAliases);
-        if (nextAliases.has(node.config.itemAlias) || nextAliases.has(node.config.indexAlias)) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_LOOP_ALIAS_CONFLICT',
-            message: `循环别名 ${node.config.itemAlias}/${node.config.indexAlias} 与外层循环冲突`,
-          });
-        }
-        nextAliases.add(node.config.itemAlias);
-        nextAliases.add(node.config.indexAlias);
-        walk(node.config.steps, depth + 1, inTx, nextAliases, new Set(localVars));
-      } else if (node.type === 'while') {
-        const nextAliases = new Set(loopAliases);
-        if (nextAliases.has(node.config.indexAlias)) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_LOOP_ALIAS_CONFLICT',
-            message: `循环索引别名 ${node.config.indexAlias} 与外层循环冲突`,
-          });
-        }
-        nextAliases.add(node.config.indexAlias);
-        walk(node.config.steps, depth + 1, inTx, nextAliases, new Set(localVars));
-      } else if (node.type === 'try_catch') {
-        walk(node.config.trySteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-        walk(node.config.catchSteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-        walk(node.config.finallySteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-      } else if (node.type === 'db_transaction') {
-        if (!node.config.connectionCode) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_MISSING_CONNECTION',
-            message: '数据库事务必须绑定读写数据库连接',
-          });
-        }
-        walk(node.config.steps, depth + 1, true, new Set(loopAliases), new Set(localVars));
-      }
-    }
-  };
-
-  walk(dsl.steps, 1, false, new Set(), new Set());
-
-  const total = countAllNodes(dsl);
-  if (total > (dsl.settings.maxNodeCount || 200)) {
-    diags.push({
-      severity: 'error',
-      nodeId: dsl.trigger.id,
-      code: 'DSL_MAX_NODES_EXCEEDED',
-      message: `节点总数 ${total} 超过上限 ${dsl.settings.maxNodeCount}`,
-    });
-  }
-
-  return diags;
-}
 
 function schemaToTreeNode(
   key: string,
@@ -1375,6 +919,16 @@ export function projectReplayNodes(
   return result;
 }
 
+export function extractScopeIterations(scopePath: string): Record<string, number> {
+  const iterations: Record<string, number> = {};
+  const iterRe = /\/([^/[]+)\[(\d+)\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = iterRe.exec(scopePath)) !== null) {
+    iterations[match[1]] = Number(match[2]);
+  }
+  return iterations;
+}
+
 export function findFirstFailureFocus(nodes: ExecutionNodeRecordDto[]): {
   scopePath: string;
   nodeId: string;
@@ -1382,13 +936,11 @@ export function findFirstFailureFocus(nodes: ExecutionNodeRecordDto[]): {
 } | null {
   const failed = nodes.find((r) => r.status === 'failed');
   if (!failed) return null;
-  const iterations: Record<string, number> = {};
-  const iterRe = /\/([^/[]+)\[(\d+)\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = iterRe.exec(failed.scopePath)) !== null) {
-    iterations[match[1]] = Number(match[2]);
-  }
-  return { scopePath: failed.scopePath, nodeId: failed.nodeId, iterations };
+  return {
+    scopePath: failed.scopePath,
+    nodeId: failed.nodeId,
+    iterations: extractScopeIterations(failed.scopePath),
+  };
 }
 
 export function extractLoopIterationCounts(
@@ -1402,41 +954,6 @@ export function extractLoopIterationCounts(
     if (m) indices.add(Number(m[1]));
   }
   return Array.from(indices).sort((a, b) => a - b);
-}
-
-export function buildCurlSnippet(dsl: FlowDefinition, origin: string): string {
-  if (dsl.trigger.type !== 'api_trigger') return '';
-  const { method, path, parameters, auth, body } = dsl.trigger.config;
-  let resolvedPath = path;
-  const queryPairs: string[] = [];
-  const headers: string[] = [];
-
-  for (const p of parameters) {
-    const sample =
-      p.defaultValue !== undefined && p.defaultValue !== null && p.defaultValue !== ''
-        ? String(p.defaultValue)
-        : p.dataType === 'integer'
-          ? '1'
-          : `sample_${p.name}`;
-    if (p.in === 'path') {
-      resolvedPath = resolvedPath.replace(`{${p.name}}`, encodeURIComponent(sample));
-    } else if (p.in === 'query') {
-      queryPairs.push(`${encodeURIComponent(p.name)}=${encodeURIComponent(sample)}`);
-    } else if (p.in === 'header') {
-      headers.push(`-H "${p.name}: ${p.secret ? '<SECRET>' : sample}"`);
-    }
-  }
-  if (auth.type === 'oauth2') {
-    headers.push(`-H "Authorization: Bearer <YOUR_ACCESS_TOKEN>"`);
-  }
-  const url = `${origin}${resolvedPath}${queryPairs.length ? `?${queryPairs.join('&')}` : ''}`;
-  const lines = [`curl -X ${method} "${url}"`];
-  for (const h of headers) lines.push(`  ${h}`);
-  if (method !== 'GET' && body.mode !== 'none') {
-    lines.push(`  -H "Content-Type: ${body.contentType || 'application/json'}"`);
-    lines.push(`  -d '{"sample": true}'`);
-  }
-  return lines.join(' \\\n');
 }
 
 export function summarizeNodeSubtitle(node: FlowNode): string {

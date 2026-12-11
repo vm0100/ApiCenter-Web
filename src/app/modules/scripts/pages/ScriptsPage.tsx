@@ -1,7 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Code2, Folder, FolderPlus, Package, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import {
+  createJsPackage,
+  createScriptGroup,
+  createScriptModule,
+  deleteJsPackage,
+  deleteScriptModule,
+  listJsPackages,
+  listScriptGroups,
+  listScriptModules,
+  setJsPackageEnabled,
+  updateJsPackage,
+} from '@/app/modules/scripts/api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/app/shared/components/ui/card';
@@ -59,7 +70,7 @@ export function ScriptsPage() {
     defaultAlias: '',
     version: '1.0.0',
     description: '',
-    bundleCode: 'module.exports = { hello: (name) => "Hello " + name };',
+    bundleCode: '',
   });
 
   const [replacingPkg, setReplacingPkg] = useState<JsPackageDto | null>(null);
@@ -71,43 +82,55 @@ export function ScriptsPage() {
   });
   const [replacing, setReplacing] = useState(false);
 
-  const [pendingDeleteMod, setPendingDeleteMod] = useState<ScriptModuleDto | null>(null);
-  const [pendingDeletePkg, setPendingDeletePkg] = useState<JsPackageDto | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'module'; item: ScriptModuleDto }
+    | { kind: 'package'; item: JsPackageDto }
+    | null
+  >(null);
   const [deleting, setDeleting] = useState(false);
 
-  const loadAll = async (groupFilter = selectedGroupName, kwFilter = keyword) => {
-    setLoading(true);
-    try {
-      const modQs = new URLSearchParams({ pageSize: '100' });
-      if (groupFilter) modQs.set('groupName', groupFilter);
-      if (kwFilter.trim()) modQs.set('keyword', kwFilter.trim());
-
-      const pkgQs = new URLSearchParams();
-      if (kwFilter.trim()) pkgQs.set('keyword', kwFilter.trim());
-      const pkgUrl = pkgQs.toString() ? `/js-packages?${pkgQs.toString()}` : '/js-packages';
-
-      const [gList, mRes, pkgList] = await Promise.all([
-        apiRequest<ScriptGroupDto[]>('/script-groups'),
-        apiRequest<{ items: ScriptModuleDto[] }>(`/script-modules?${modQs.toString()}`),
-        apiRequest<JsPackageDto[]>(pkgUrl),
-      ]);
-      setGroups(gList);
-      setModules(mRes.items);
-      setPackages(pkgList);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const loadCurrentTab = useCallback(
+    async (isActive: () => boolean = () => true) => {
+      setLoading(true);
+      try {
+        const trimmedKw = keyword.trim() || undefined;
+        if (tab === 'modules') {
+          const [gList, mRes] = await Promise.all([
+            listScriptGroups(),
+            listScriptModules({
+              pageSize: 100,
+              groupName: selectedGroupName || undefined,
+              keyword: trimmedKw,
+            }),
+          ]);
+          if (!isActive()) return;
+          setGroups(gList);
+          setModules(mRes.items);
+        } else {
+          const pkgList = await listJsPackages({ keyword: trimmedKw });
+          if (!isActive()) return;
+          setPackages(pkgList);
+        }
+      } catch (e) {
+        if (isActive()) toast.error(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (isActive()) setLoading(false);
+      }
+    },
+    [tab, selectedGroupName, keyword],
+  );
 
   useEffect(() => {
+    let active = true;
+    const delay = keyword ? 150 : 0;
     const timer = setTimeout(() => {
-      loadAll(selectedGroupName, keyword);
-    }, 150);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedGroupName, keyword]);
+      void loadCurrentTab(() => active);
+    }, delay);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [keyword, loadCurrentTab]);
 
   const groupOptions = useMemo(() => {
     if (groups.length === 0) {
@@ -124,14 +147,11 @@ export function ScriptsPage() {
   const handleCreateGroup = async () => {
     if (!newGroupName.trim()) return;
     try {
-      await apiRequest('/script-groups', {
-        method: 'POST',
-        body: { name: newGroupName.trim() },
-      });
+      await createScriptGroup(newGroupName.trim());
       setNewGroupName('');
       setShowGroupModal(false);
       toast.success('脚本分组已创建');
-      await loadAll();
+      await loadCurrentTab();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -146,15 +166,11 @@ export function ScriptsPage() {
   const handleCreateModule = async () => {
     if (!newMod.moduleCode.trim()) return;
     try {
-      const created = await apiRequest<ScriptModuleDto>('/script-modules', {
-        method: 'POST',
-        body: {
-          moduleCode: newMod.moduleCode.trim(),
-          name: newMod.name.trim() || newMod.moduleCode.trim(),
-          groupName: newMod.groupName || '通用脚本',
-          description: newMod.description.trim(),
-          code: `function run(input) {\n  return { ok: true, input };\n}\n\nmodule.exports = { run };`,
-        },
+      const created = await createScriptModule({
+        moduleCode: newMod.moduleCode.trim(),
+        name: newMod.name.trim() || newMod.moduleCode.trim(),
+        groupName: newMod.groupName || '通用脚本',
+        description: newMod.description.trim(),
       });
       setShowNewMod(false);
       toast.success('脚本模块已创建');
@@ -164,14 +180,19 @@ export function ScriptsPage() {
     }
   };
 
-  const confirmDeleteModule = async () => {
-    if (!pendingDeleteMod) return;
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await apiRequest(`/script-modules/${pendingDeleteMod.moduleId}`, { method: 'DELETE' });
-      toast.success('脚本模块已删除');
-      setPendingDeleteMod(null);
-      await loadAll();
+      if (pendingDelete.kind === 'module') {
+        await deleteScriptModule(pendingDelete.item.moduleId);
+        toast.success('脚本模块已删除');
+      } else {
+        await deleteJsPackage(pendingDelete.item.packageId);
+        toast.success('JS 包已删除');
+      }
+      setPendingDelete(null);
+      await loadCurrentTab();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -182,16 +203,13 @@ export function ScriptsPage() {
   const handleCreatePkg = async () => {
     if (!newPkg.packageName.trim() || !newPkg.defaultAlias.trim()) return;
     try {
-      await apiRequest('/js-packages', {
-        method: 'POST',
-        body: {
-          packageName: newPkg.packageName.trim(),
-          defaultAlias: newPkg.defaultAlias.trim(),
-          version: newPkg.version.trim() || '1.0.0',
-          description: newPkg.description.trim(),
-          bundleCode: newPkg.bundleCode,
-          moduleFormat: 'cjs',
-        },
+      await createJsPackage({
+        packageName: newPkg.packageName.trim(),
+        defaultAlias: newPkg.defaultAlias.trim(),
+        version: newPkg.version.trim() || '1.0.0',
+        description: newPkg.description.trim(),
+        bundleCode: newPkg.bundleCode,
+        moduleFormat: 'cjs',
       });
       setShowNewPkg(false);
       setNewPkg({
@@ -199,10 +217,10 @@ export function ScriptsPage() {
         defaultAlias: '',
         version: '1.0.0',
         description: '',
-        bundleCode: 'module.exports = { hello: (name) => "Hello " + name };',
+        bundleCode: '',
       });
       toast.success('JS 包已导入');
-      await loadAll();
+      await loadCurrentTab();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -222,18 +240,15 @@ export function ScriptsPage() {
     if (!replacingPkg || !replaceForm.version.trim() || !replaceForm.defaultAlias.trim()) return;
     setReplacing(true);
     try {
-      await apiRequest<JsPackageDto>(`/js-packages/${replacingPkg.packageId}`, {
-        method: 'PUT',
-        body: {
-          version: replaceForm.version.trim(),
-          defaultAlias: replaceForm.defaultAlias.trim(),
-          description: replaceForm.description.trim(),
-          bundleCode: replaceForm.bundleCode,
-        },
+      await updateJsPackage(replacingPkg.packageId, {
+        version: replaceForm.version.trim(),
+        defaultAlias: replaceForm.defaultAlias.trim(),
+        description: replaceForm.description.trim(),
+        bundleCode: replaceForm.bundleCode,
       });
       setReplacingPkg(null);
       toast.success('JS 包版本已更新');
-      await loadAll();
+      await loadCurrentTab();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -243,29 +258,11 @@ export function ScriptsPage() {
 
   const togglePkg = async (p: JsPackageDto) => {
     try {
-      await apiRequest(`/js-packages/${p.packageId}/enabled`, {
-        method: 'PATCH',
-        body: { enabled: !p.enabled },
-      });
+      await setJsPackageEnabled(p.packageId, !p.enabled);
       toast.success(p.enabled ? 'JS 包已停用' : 'JS 包已启用');
-      await loadAll();
+      await loadCurrentTab();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const confirmDeletePkg = async () => {
-    if (!pendingDeletePkg) return;
-    setDeleting(true);
-    try {
-      await apiRequest(`/js-packages/${pendingDeletePkg.packageId}`, { method: 'DELETE' });
-      toast.success('JS 包已删除');
-      setPendingDeletePkg(null);
-      await loadAll();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDeleting(false);
     }
   };
 
@@ -417,7 +414,7 @@ export function ScriptsPage() {
                           size="icon-xs"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setPendingDeleteMod(m);
+                            setPendingDelete({ kind: 'module', item: m });
                           }}
                           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                           title="删除"
@@ -435,7 +432,11 @@ export function ScriptsPage() {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto p-4">
-          {packages.length === 0 ? (
+          {loading ? (
+            <Card className="flex h-full items-center justify-center text-xs text-muted-foreground">
+              正在加载第三方 JS 包...
+            </Card>
+          ) : packages.length === 0 ? (
             <Card className="flex h-full flex-col items-center justify-center border-dashed text-xs text-muted-foreground">
               <p>暂无匹配的第三方 JS 包</p>
               <Button type="button" onClick={() => setShowNewPkg(true)} className="mt-3">
@@ -494,7 +495,7 @@ export function ScriptsPage() {
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        onClick={() => setPendingDeletePkg(p)}
+                        onClick={() => setPendingDelete({ kind: 'package', item: p })}
                         className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         title="删除"
                       >
@@ -544,18 +545,22 @@ export function ScriptsPage() {
       />
 
       <Dialog
-        open={pendingDeleteMod !== null}
+        open={pendingDelete !== null}
         onOpenChange={(open) => {
-          if (!open && !deleting) setPendingDeleteMod(null);
+          if (!open && !deleting) setPendingDelete(null);
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>删除脚本模块</DialogTitle>
+            <DialogTitle>
+              {pendingDelete?.kind === 'package' ? '删除第三方 JS 包' : '删除脚本模块'}
+            </DialogTitle>
             <DialogDescription>
-              {pendingDeleteMod
-                ? `确定删除「${pendingDeleteMod.name}」(${pendingDeleteMod.moduleCode}) 吗？删除后将无法恢复。`
-                : ''}
+              {pendingDelete?.kind === 'module'
+                ? `确定删除「${pendingDelete.item.name}」(${pendingDelete.item.moduleCode}) 吗？删除后将无法恢复。`
+                : pendingDelete?.kind === 'package'
+                  ? `确定删除「${pendingDelete.item.packageName}」吗？删除后将无法恢复。`
+                  : ''}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -564,7 +569,7 @@ export function ScriptsPage() {
               variant="outline"
               size="sm"
               disabled={deleting}
-              onClick={() => setPendingDeleteMod(null)}
+              onClick={() => setPendingDelete(null)}
             >
               取消
             </Button>
@@ -573,45 +578,7 @@ export function ScriptsPage() {
               variant="destructive"
               size="sm"
               disabled={deleting}
-              onClick={confirmDeleteModule}
-            >
-              {deleting ? '删除中...' : '确认删除'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={pendingDeletePkg !== null}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setPendingDeletePkg(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>删除第三方 JS 包</DialogTitle>
-            <DialogDescription>
-              {pendingDeletePkg
-                ? `确定删除「${pendingDeletePkg.packageName}」吗？删除后将无法恢复。`
-                : ''}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={deleting}
-              onClick={() => setPendingDeletePkg(null)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={deleting}
-              onClick={confirmDeletePkg}
+              onClick={confirmDelete}
             >
               {deleting ? '删除中...' : '确认删除'}
             </Button>

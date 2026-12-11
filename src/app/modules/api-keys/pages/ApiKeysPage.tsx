@@ -1,6 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import {
+  createOAuthClient,
+  deleteOAuthClient,
+  listOAuthClients,
+  rotateOAuthClientSecret,
+  updateOAuthClient,
+} from '@/app/modules/api-keys/api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import {
@@ -22,7 +28,7 @@ import {
   TableRow,
 } from '@/app/shared/components/ui/table';
 import { toast } from '@/app/shared/lib/toast';
-import type { ApiKeyDto, CreateApiKeyResponse } from '@/app/shared/types/apicenter';
+import type { ApiKeyDto } from '@/app/shared/types/apicenter';
 
 export function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyDto[]>([]);
@@ -32,30 +38,40 @@ export function ApiKeysPage() {
     clientSecret: string;
   } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [clientName, setClientName] = useState('');
   const [clientNameError, setClientNameError] = useState<string | null>(null);
   const [scopes, setScopes] = useState('sso:read, order:read');
   const [description, setDescription] = useState('');
 
-  const load = async () => {
+  const load = async (isActive: () => boolean = () => true) => {
     try {
-      const list = await apiRequest<ApiKeyDto[]>('/oauth-clients');
-      setKeys(list);
+      const list = await listOAuthClients();
+      if (isActive()) setKeys(list);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      if (isActive()) toast.error(e instanceof Error ? e.message : String(e));
     }
   };
 
   useEffect(() => {
-    load();
+    let active = true;
+    void load(() => active);
+    return () => {
+      active = false;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   const copyText = async (key: string, value: string, label?: string) => {
     await navigator.clipboard.writeText(value);
     setCopiedField(key);
     if (label) toast.success(`已复制 ${label}`);
-    setTimeout(() => setCopiedField((cur) => (cur === key ? null : cur)), 1600);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedField((cur) => (cur === key ? null : cur));
+      copyTimerRef.current = null;
+    }, 1600);
   };
 
   const handleCreate = async () => {
@@ -65,17 +81,14 @@ export function ApiKeysPage() {
     }
     setClientNameError(null);
     try {
-      const created = await apiRequest<CreateApiKeyResponse>('/oauth-clients', {
-        method: 'POST',
-        body: {
-          clientName: clientName.trim(),
-          scopes: scopes
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-          allowAllFlows: true,
-          description: description.trim(),
-        },
+      const created = await createOAuthClient({
+        clientName: clientName.trim(),
+        scopes: scopes
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        allowAllFlows: true,
+        description: description.trim(),
       });
       setOneTimeSecret({
         clientName: created.clientName,
@@ -94,10 +107,7 @@ export function ApiKeysPage() {
 
   const handleRotate = async (k: ApiKeyDto) => {
     try {
-      const rotated = await apiRequest<CreateApiKeyResponse>(
-        `/oauth-clients/${encodeURIComponent(k.oauthClientId)}/rotate`,
-        { method: 'POST' },
-      );
+      const rotated = await rotateOAuthClientSecret(k.oauthClientId);
       setOneTimeSecret({
         clientName: rotated.clientName,
         clientId: rotated.clientId,
@@ -112,10 +122,9 @@ export function ApiKeysPage() {
 
   const handleToggle = async (k: ApiKeyDto) => {
     try {
-      await apiRequest(`/oauth-clients/${encodeURIComponent(k.oauthClientId)}`, {
-        method: 'PUT',
-        ifMatch: k.rowVersion,
-        body: {
+      await updateOAuthClient(
+        k.oauthClientId,
+        {
           clientName: k.clientName,
           scopes: k.scopes,
           allowAllFlows: k.allowAllFlows,
@@ -123,7 +132,8 @@ export function ApiKeysPage() {
           expiresAt: k.expiresAt,
           description: k.description ?? '',
         },
-      });
+        k.rowVersion,
+      );
       toast.success(k.enabled ? '客户端已停用' : '客户端已启用');
       load();
     } catch (e) {
@@ -133,9 +143,7 @@ export function ApiKeysPage() {
 
   const handleDelete = async (k: ApiKeyDto) => {
     try {
-      await apiRequest(`/oauth-clients/${encodeURIComponent(k.oauthClientId)}`, {
-        method: 'DELETE',
-      });
+      await deleteOAuthClient(k.oauthClientId);
       toast.success('客户端已删除');
       load();
     } catch (e) {

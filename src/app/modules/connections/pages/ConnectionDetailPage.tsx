@@ -1,7 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Activity, ChevronLeft, Pencil, Plus, Save } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import {
+  createConnectionAction,
+  deleteConnectionAction,
+  getConnection,
+  listConnectionActions,
+  testConnection,
+  updateConnection,
+  updateConnectionAction,
+} from '../api';
 import { ConnectionActionsSection } from '@/app/modules/connections/components/ConnectionActionsSection';
 import { ConnectionServiceSection } from '@/app/modules/connections/components/ConnectionServiceSection';
 import {
@@ -27,7 +35,6 @@ import { toast } from '@/app/shared/lib/toast';
 import type {
   ConnectionActionDto,
   ConnectionDto,
-  ConnectionTestResultDto,
   SecretFieldPatch,
 } from '@/app/shared/types/apicenter';
 
@@ -51,37 +58,45 @@ export function ConnectionDetailPage() {
   const [apiSheetOpen, setApiSheetOpen] = useState(false);
   const [editingAction, setEditingAction] = useState<ConnectionActionDto | null>(null);
 
-  const loadDetail = async () => {
-    if (!connectionId) return;
-    setLoadFailed(false);
-    try {
-      const detail = await apiRequest<ConnectionDto>(`/connections/${connectionId}`);
-      setConn(detail);
-      setDraftConfig({ ...(detail.config ?? {}) });
-      setBasicForm({
-        name: detail.name,
-        groupName: detail.groupName,
-        description: detail.description ?? '',
-      });
-      const actList = await apiRequest<ConnectionActionDto[]>(`/connections/${connectionId}/actions`);
-      setActions(actList);
-    } catch (e) {
-      setLoadFailed(true);
-      toast.error(e instanceof Error ? e.message : String(e));
-    }
-  };
+  const loadDetail = useCallback(
+    async (isActive: () => boolean = () => true) => {
+      if (!connectionId) return;
+      setLoadFailed(false);
+      try {
+        const [detail, actList] = await Promise.all([
+          getConnection(connectionId),
+          listConnectionActions(connectionId),
+        ]);
+        if (!isActive()) return;
+        setConn(detail);
+        setDraftConfig({ ...(detail.config ?? {}) });
+        setBasicForm({
+          name: detail.name,
+          groupName: detail.groupName,
+          description: detail.description ?? '',
+        });
+        setActions(actList);
+      } catch (e) {
+        if (!isActive()) return;
+        setLoadFailed(true);
+        toast.error(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [connectionId],
+  );
 
   useEffect(() => {
-    loadDetail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionId]);
+    let active = true;
+    void loadDetail(() => active);
+    return () => {
+      active = false;
+    };
+  }, [loadDetail]);
 
   const handleProbe = async () => {
     if (!conn) return;
     try {
-      const res = await apiRequest<ConnectionTestResultDto>(`/connections/${conn.connectionId}/test`, {
-        method: 'POST',
-      });
+      const res = await testConnection(conn.connectionId);
       if (res.succeeded) {
         toast.success(`探活成功 (${res.latencyMs}ms)`);
       } else {
@@ -101,10 +116,9 @@ export function ConnectionDetailPage() {
     }
     setBasicErrors({});
     try {
-      await apiRequest(`/connections/${conn.connectionId}`, {
-        method: 'PUT',
-        ifMatch: conn.rowVersion,
-        body: {
+      await updateConnection(
+        conn.connectionId,
+        {
           name: basicForm.name.trim(),
           groupName: basicForm.groupName.trim(),
           tags: conn.tags,
@@ -112,7 +126,8 @@ export function ConnectionDetailPage() {
           description: basicForm.description.trim(),
           enabled: conn.enabled,
         },
-      });
+        conn.rowVersion,
+      );
       setShowBasicModal(false);
       toast.success('基础信息已更新');
       loadDetail();
@@ -124,10 +139,9 @@ export function ConnectionDetailPage() {
   const handleSaveServiceConfig = async () => {
     if (!conn) return;
     try {
-      await apiRequest(`/connections/${conn.connectionId}`, {
-        method: 'PUT',
-        ifMatch: conn.rowVersion,
-        body: {
+      await updateConnection(
+        conn.connectionId,
+        {
           name: conn.name,
           groupName: conn.groupName,
           tags: conn.tags,
@@ -136,7 +150,8 @@ export function ConnectionDetailPage() {
           description: conn.description ?? '',
           enabled: conn.enabled,
         },
-      });
+        conn.rowVersion,
+      );
       setEditingService(false);
       setSecretPatchMode({});
       toast.success('服务配置已保存');
@@ -153,28 +168,22 @@ export function ConnectionDetailPage() {
     if (!conn) return;
     try {
       if (editingActionId) {
-        await apiRequest(`/connections/${conn.connectionId}/actions/${editingActionId}`, {
-          method: 'PUT',
-          body: {
-            actionCode: payload.actionCode,
-            name: payload.name,
-            description: payload.description,
-            spec: payload.spec,
-          },
+        await updateConnectionAction(conn.connectionId, editingActionId, {
+          actionCode: payload.actionCode,
+          name: payload.name,
+          description: payload.description,
+          spec: payload.spec,
         });
         toast.success('API 动作已更新');
       } else {
-        await apiRequest(`/connections/${conn.connectionId}/actions`, {
-          method: 'POST',
-          body: {
-            actionCode: payload.actionCode,
-            name: payload.name,
-            description: payload.description,
-            actionKind: 'http_api',
-            spec: payload.spec,
-            inputSchema: { type: 'object', properties: {} },
-            outputSchema: { type: 'object', properties: {} },
-          },
+        await createConnectionAction(conn.connectionId, {
+          actionCode: payload.actionCode,
+          name: payload.name,
+          description: payload.description,
+          actionKind: 'http_api',
+          spec: payload.spec,
+          inputSchema: { type: 'object', properties: {} },
+          outputSchema: { type: 'object', properties: {} },
         });
         toast.success('API 动作已创建');
       }
@@ -188,7 +197,7 @@ export function ConnectionDetailPage() {
   const handleDeleteAction = async (act: ConnectionActionDto) => {
     if (!conn) return;
     try {
-      await apiRequest(`/connections/${conn.connectionId}/actions/${act.actionId}`, { method: 'DELETE' });
+      await deleteConnectionAction(conn.connectionId, act.actionId);
       toast.success(`已删除动作「${act.name}」`);
       loadDetail();
     } catch (e) {

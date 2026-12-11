@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { createConnection, listConnectionTypes } from '@/app/modules/connections/api';
 import {
   WizardBasicStep,
   WizardEndpointStep,
@@ -9,7 +9,7 @@ import {
 import { Button } from '@/app/shared/components/ui/button';
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@/app/shared/components/ui/sheet';
 import { toast } from '@/app/shared/lib/toast';
-import type { ConnectionDto, ConnectionTypeOptionDto } from '@/app/shared/types/apicenter';
+import type { ConnectionDto, ConnectionTypeOptionDto, SecretFieldPatch } from '@/app/shared/types/apicenter';
 
 interface CreateConnectionWizardProps {
   open: boolean;
@@ -27,22 +27,41 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-  const [groupName, setGroupName] = useState('核心业务');
+  const [groupName, setGroupName] = useState('');
   const [description, setDescription] = useState('');
 
-  const [baseUrl, setBaseUrl] = useState('https://api.example.com');
-  const [timeoutMs, setTimeoutMs] = useState(8000);
+  const [baseUrl, setBaseUrl] = useState('');
+  const [timeoutMs, setTimeoutMs] = useState(0);
   const [authType, setAuthType] = useState<'bearer' | 'none'>('bearer');
-  const [host, setHost] = useState('127.0.0.1');
-  const [port, setPort] = useState(3306);
-  const [database, setDatabase] = useState('app_db');
-  const [username, setUsername] = useState('root');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState(0);
+  const [database, setDatabase] = useState('');
+  const [username, setUsername] = useState('');
   const [readOnly, setReadOnly] = useState(false);
-  const [keyPrefix, setKeyPrefix] = useState('ac:');
+  const [keyPrefix, setKeyPrefix] = useState('');
   const [secretValue, setSecretValue] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  const applyTypeDefaults = (item: ConnectionTypeOptionDto) => {
+    const cfg = item.defaultConfig ?? {};
+    setGroupName(item.defaultGroupName);
+    setPort(Number(cfg.port ?? item.defaultPort));
+    if (item.kind === 'http') {
+      setBaseUrl(String(cfg.baseUrl ?? ''));
+      setTimeoutMs(Number(cfg.timeoutMs ?? 0));
+      setAuthType(cfg.authType === 'none' ? 'none' : 'bearer');
+    } else if (item.kind === 'redis') {
+      setHost(String(cfg.host ?? ''));
+      setKeyPrefix(String(cfg.keyPrefix ?? ''));
+    } else {
+      setHost(String(cfg.host ?? ''));
+      setDatabase(String(cfg.database ?? ''));
+      setUsername(String(cfg.username ?? ''));
+      setReadOnly(Boolean(cfg.readOnly));
+    }
+  };
 
   const clearFieldError = (field: string) => {
     setFieldErrors((prev) => {
@@ -60,29 +79,19 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
     setSearchText('');
     setName('');
     setCode('');
-    setGroupName('核心业务');
     setDescription('');
-    setBaseUrl('https://api.example.com');
-    setTimeoutMs(8000);
-    setAuthType('bearer');
-    setHost('127.0.0.1');
-    setPort(3306);
-    setDatabase('app_db');
-    setUsername('root');
-    setReadOnly(false);
-    setKeyPrefix('ac:');
     setSecretValue('');
     setFieldErrors({});
 
     let active = true;
     setLoadingCatalog(true);
-    apiRequest<ConnectionTypeOptionDto[]>('/connection-types')
+    listConnectionTypes()
       .then((types) => {
         if (!active) return;
         setCatalog(types);
         if (types.length > 0) {
           setSelectedProvider(types[0].providerType);
-          setPort(types[0].defaultPort);
+          applyTypeDefaults(types[0]);
         }
       })
       .catch((e) => {
@@ -139,7 +148,7 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
 
   const handleSelectProvider = (item: ConnectionTypeOptionDto) => {
     setSelectedProvider(item.providerType);
-    setPort(item.defaultPort);
+    applyTypeDefaults(item);
   };
 
   const handleNextFromStep1 = () => {
@@ -193,11 +202,21 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
 
     setFieldErrors({});
     setSubmitting(true);
+    const defaultCfg = selectedItem.defaultConfig ?? {};
     const config =
       kind === 'http'
-        ? { baseUrl: baseUrl.trim(), timeoutMs: Number(timeoutMs) || 8000, authType }
+        ? {
+            baseUrl: baseUrl.trim(),
+            timeoutMs: Number(timeoutMs) || Number(defaultCfg.timeoutMs ?? 8000),
+            authType,
+          }
         : kind === 'redis'
-          ? { host: host.trim(), port: Number(port) || 6379, database: 0, keyPrefix: keyPrefix.trim() || 'ac:' }
+          ? {
+              host: host.trim(),
+              port: Number(port) || selectedItem.defaultPort,
+              database: Number(defaultCfg.database ?? 0),
+              keyPrefix: keyPrefix.trim() || String(defaultCfg.keyPrefix ?? ''),
+            }
           : {
               host: host.trim(),
               port: Number(port) || selectedItem.defaultPort,
@@ -206,23 +225,19 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
               readOnly,
             };
     const secretKey = kind === 'http' ? 'bearerToken' : 'password';
-    const secrets = secretValue.trim()
+    const secrets: Record<string, SecretFieldPatch> = secretValue.trim()
       ? { [secretKey]: { mode: 'set', value: secretValue.trim() } }
       : {};
 
     try {
-      const created = await apiRequest<ConnectionDto>('/connections', {
-        method: 'POST',
-        body: {
-          code: code.trim(),
-          name: name.trim(),
-          kind,
-          providerType: selectedItem.providerType,
-          groupName: groupName.trim() || '默认分组',
-          description: description.trim(),
-          config,
-          secrets,
-        },
+      const created = await createConnection({
+        code: code.trim(),
+        name: name.trim(),
+        providerType: selectedItem.providerType,
+        groupName: groupName.trim() || selectedItem.defaultGroupName,
+        description: description.trim(),
+        config,
+        secrets,
       });
       toast.success(`连接「${created.name}」已创建`);
       onCreated(created);

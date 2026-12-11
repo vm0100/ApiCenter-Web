@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Search } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import { listExecutions } from '@/app/modules/executions/api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
@@ -72,20 +72,20 @@ export function ExecutionsPage() {
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        const qs = new URLSearchParams();
-        qs.set('pageSize', '100');
-        if (keyword.trim()) qs.set('keyword', keyword.trim());
-        if (statusFilter) qs.set('status', statusFilter);
         const since = computeSinceIso(timeRange);
-        if (since) qs.set('since', since);
-        const res = await apiRequest<{ items: ExecutionSummaryDto[] }>(`/executions?${qs.toString()}`);
+        const res = await listExecutions({
+          pageSize: 100,
+          keyword: keyword.trim() || undefined,
+          status: statusFilter || undefined,
+          since: since ?? undefined,
+        });
         if (active) setExecutions(res.items);
       } catch (e) {
         if (active) toast.error(e instanceof Error ? e.message : String(e));
       } finally {
         if (active) setLoading(false);
       }
-    }, 150);
+    }, keyword ? 150 : 0);
     return () => {
       active = false;
       clearTimeout(timer);

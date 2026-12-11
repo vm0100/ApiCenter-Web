@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
 import {
@@ -79,12 +79,6 @@ export function ApiTriggerForm({
   const [bodyFieldTree, setBodyFieldTree] = useState<ApiSchemaField>(() =>
     dataSchemaToFieldTree(node.config.body.schema, 'RequestBody'),
   );
-
-  useEffect(() => {
-    setBodyFieldTree(dataSchemaToFieldTree(node.config.body.schema, 'RequestBody'));
-    // Re-initialize tree only when switching to another trigger node or toggling readOnly state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.id, readOnly]);
 
   const handleBodySchemaChange = (nextTree: ApiSchemaField) => {
     setBodyFieldTree(nextTree);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Activity,
@@ -14,7 +14,14 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { apiRequest } from '@/app/core/http/client';
+import {
+  cloneFlow,
+  createFlowGroup,
+  deleteFlow,
+  listFlowGroups,
+  listFlows,
+  withdrawFlow,
+} from '../api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/app/shared/components/ui/card';
@@ -78,18 +85,35 @@ export function FlowListPage() {
   const [newGroupName, setNewGroupName] = useState('');
   const [groupNameError, setGroupNameError] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const flowQuery = useMemo(
+    () => ({
+      pageSize: 100,
+      groupId: selectedGroupId || undefined,
+      triggerType: triggerFilter || undefined,
+      keyword: keyword.trim() || undefined,
+    }),
+    [selectedGroupId, triggerFilter, keyword],
+  );
+
+  const loadFlows = useCallback(
+    async (isActive: () => boolean = () => true) => {
+      setLoading(true);
+      try {
+        const fRes = await listFlows(flowQuery);
+        if (isActive()) setFlows(fRes.items);
+      } catch (e) {
+        if (isActive()) toast.error(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (isActive()) setLoading(false);
+      }
+    },
+    [flowQuery],
+  );
+
+  const reloadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams();
-      qs.set('pageSize', '100');
-      if (selectedGroupId) qs.set('groupId', selectedGroupId);
-      if (triggerFilter) qs.set('triggerType', triggerFilter);
-      if (keyword.trim()) qs.set('keyword', keyword.trim());
-      const [gList, fRes] = await Promise.all([
-        apiRequest<FlowGroupDto[]>('/flow-groups'),
-        apiRequest<{ items: FlowSummaryDto[] }>(`/flows?${qs.toString()}`),
-      ]);
+      const [gList, fRes] = await Promise.all([listFlowGroups(), listFlows(flowQuery)]);
       setGroups(gList);
       setFlows(fRes.items);
     } catch (e) {
@@ -97,12 +121,33 @@ export function FlowListPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [flowQuery]);
 
   useEffect(() => {
-    loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedGroupId, triggerFilter, keyword]);
+    let active = true;
+    listFlowGroups()
+      .then((gList) => {
+        if (active) setGroups(gList);
+      })
+      .catch((e) => {
+        if (active) toast.error(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const delay = keyword ? 150 : 0;
+    const timer = setTimeout(() => {
+      void loadFlows(() => active);
+    }, delay);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [keyword, loadFlows]);
 
   const openNewFlowCanvas = () => {
     navigate('/flows/new', { state: { groupId: selectedGroupId } });
@@ -115,14 +160,11 @@ export function FlowListPage() {
     }
     setGroupNameError(null);
     try {
-      await apiRequest('/flow-groups', {
-        method: 'POST',
-        body: { name: newGroupName.trim() },
-      });
+      await createFlowGroup(newGroupName.trim());
       setNewGroupName('');
       setShowGroupModal(false);
       toast.success('编排分组已创建');
-      loadData();
+      reloadAll();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -132,13 +174,10 @@ export function FlowListPage() {
     try {
       const suffix = Date.now().toString().slice(-4);
       const nextName = `${flow.name}_副本_${suffix}`;
-      const cloned = await apiRequest<{ flowId: string }>(`/flows/${flow.flowId}/clone`, {
-        method: 'POST',
-        body: {
-          newCode: nextName,
-          newName: nextName,
-          groupId: flow.groupId,
-        },
+      const cloned = await cloneFlow(flow.flowId, {
+        newCode: nextName,
+        newName: nextName,
+        groupId: flow.groupId,
       });
       toast.success(`已克隆编排「${nextName}」`);
       navigate(`/flows/${cloned.flowId}/editor`);
@@ -149,9 +188,9 @@ export function FlowListPage() {
 
   const handleWithdraw = async (flow: FlowSummaryDto) => {
     try {
-      await apiRequest(`/flows/${flow.flowId}/withdraw`, { method: 'POST' });
+      await withdrawFlow(flow.flowId);
       toast.success(`编排「${flow.name}」已撤回下线`);
-      loadData();
+      reloadAll();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -159,9 +198,9 @@ export function FlowListPage() {
 
   const handleDelete = async (flow: FlowSummaryDto) => {
     try {
-      await apiRequest(`/flows/${flow.flowId}`, { method: 'DELETE' });
+      await deleteFlow(flow.flowId);
       toast.success(`已删除编排「${flow.name}」`);
-      loadData();
+      reloadAll();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -294,7 +333,9 @@ export function FlowListPage() {
                     <Card
                       key={f.flowId}
                       size="sm"
-                      onClick={() => navigate(`/flows/${f.flowId}/editor`)}
+                      onClick={() =>
+                        navigate(`/flows/${f.flowId}/editor`, { state: { flowSummary: f } })
+                      }
                       className="group cursor-pointer gap-0 py-0 transition-all hover:border-primary/40 hover:shadow-sm"
                     >
                       <CardContent className="flex items-center gap-3 p-4">
@@ -351,11 +392,21 @@ export function FlowListPage() {
                               <MoreHorizontal className="h-4 w-4" />
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-36">
-                              <DropdownMenuItem onClick={() => navigate(`/flows/${f.flowId}/runs`)}>
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  navigate(`/flows/${f.flowId}/runs`, { state: { flowSummary: f } })
+                                }
+                              >
                                 <Activity className="h-3.5 w-3.5" />
                                 运行轨迹
                               </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => navigate(`/flows/${f.flowId}/versions`)}>
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  navigate(`/flows/${f.flowId}/versions`, {
+                                    state: { flowSummary: f },
+                                  })
+                                }
+                              >
                                 <History className="h-3.5 w-3.5" />
                                 发布记录
                               </DropdownMenuItem>

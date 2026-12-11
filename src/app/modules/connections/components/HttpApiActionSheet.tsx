@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Sparkles, X } from 'lucide-react';
 import { Button } from '@/app/shared/components/ui/button';
 import { Checkbox } from '@/app/shared/components/ui/checkbox';
@@ -156,28 +156,67 @@ function SectionBar({
   );
 }
 
-export function HttpApiActionSheet({
-  open,
+function buildInitialSheetState(editingAction: ConnectionActionDto | null) {
+  if (!editingAction) {
+    return {
+      name: '',
+      actionCode: '',
+      method: 'POST',
+      path: '/',
+      tagsText: '',
+      description: '',
+      requestParams: [] as ApiParamRow[],
+      bodyType: 'raw' as ApiBodyType,
+      contentType: 'application/json',
+      requestBodySchema: createEmptyRootSchema('RequestBody'),
+      responses: [createEmptyResponse('200')],
+      activeStatusCode: '200',
+    };
+  }
+  const spec = editingAction.spec ?? {};
+  const parsedResponses =
+    Array.isArray(spec.responses) && spec.responses.length > 0
+      ? (spec.responses as ApiResponseSpec[])
+      : [createEmptyResponse('200')];
+  return {
+    name: editingAction.name,
+    actionCode: editingAction.actionCode,
+    method: String(spec.method ?? 'GET').toUpperCase(),
+    path: String(spec.path ?? ''),
+    tagsText: Array.isArray(spec.tags) ? spec.tags.join(', ') : '',
+    description: editingAction.description ?? '',
+    requestParams: Array.isArray(spec.requestParams) ? (spec.requestParams as ApiParamRow[]) : [],
+    bodyType: (spec.bodyType as ApiBodyType) || 'raw',
+    contentType: String(spec.contentType ?? 'application/json'),
+    requestBodySchema:
+      (spec.requestBodySchema as ApiSchemaField | undefined) ?? createEmptyRootSchema('RequestBody'),
+    responses: parsedResponses,
+    activeStatusCode: parsedResponses[0].statusCode,
+  };
+}
+
+function HttpApiActionSheetBody({
   onOpenChange,
   editingAction,
   onSave,
-}: HttpApiActionSheetProps) {
-  const [name, setName] = useState('');
-  const [actionCode, setActionCode] = useState('');
-  const [method, setMethod] = useState('POST');
-  const [path, setPath] = useState('');
-  const [tagsText, setTagsText] = useState('');
-  const [description, setDescription] = useState('');
+}: Omit<HttpApiActionSheetProps, 'open'>) {
+  const [initial] = useState(() => buildInitialSheetState(editingAction));
+  const [name, setName] = useState(initial.name);
+  const [actionCode, setActionCode] = useState(initial.actionCode);
+  const [method, setMethod] = useState(initial.method);
+  const [path, setPath] = useState(initial.path);
+  const [tagsText, setTagsText] = useState(initial.tagsText);
+  const [description, setDescription] = useState(initial.description);
 
-  const [requestParams, setRequestParams] = useState<ApiParamRow[]>([]);
-  const [bodyType, setBodyType] = useState<ApiBodyType>('raw');
-  const [contentType, setContentType] = useState('application/json');
-  const [requestBodySchema, setRequestBodySchema] = useState<ApiSchemaField>(() =>
-    createEmptyRootSchema('RequestBody'),
+  const [requestParams, setRequestParams] = useState<ApiParamRow[]>(initial.requestParams);
+  const [bodyType, setBodyType] = useState<ApiBodyType>(initial.bodyType);
+  const [contentType, setContentType] = useState(initial.contentType);
+  const [requestBodySchema, setRequestBodySchema] = useState<ApiSchemaField>(
+    initial.requestBodySchema,
   );
 
-  const [responses, setResponses] = useState<ApiResponseSpec[]>(() => [createEmptyResponse('200')]);
-  const [activeStatusCode, setActiveStatusCode] = useState('200');
+  const [responses, setResponses] = useState<ApiResponseSpec[]>(initial.responses);
+  const [activeStatusCode, setActiveStatusCode] = useState(initial.activeStatusCode);
   const [addingStatus, setAddingStatus] = useState(false);
   const [newStatusInput, setNewStatusInput] = useState('400');
 
@@ -189,51 +228,23 @@ export function HttpApiActionSheet({
   const [sampleJson, setSampleJson] = useState('');
   const [sampleError, setSampleError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setErrors({});
-    setAddingStatus(false);
-    if (editingAction) {
-      const spec = editingAction.spec ?? {};
-      setName(editingAction.name);
-      setActionCode(editingAction.actionCode);
-      setMethod(String(spec.method ?? 'GET').toUpperCase());
-      setPath(String(spec.path ?? ''));
-      setTagsText(Array.isArray(spec.tags) ? spec.tags.join(', ') : '');
-      setDescription(editingAction.description ?? '');
-      setRequestParams(Array.isArray(spec.requestParams) ? (spec.requestParams as ApiParamRow[]) : []);
-      setBodyType((spec.bodyType as ApiBodyType) || 'raw');
-      setContentType(String(spec.contentType ?? 'application/json'));
-      setRequestBodySchema(
-        (spec.requestBodySchema as ApiSchemaField | undefined) ?? createEmptyRootSchema('RequestBody'),
-      );
-      const parsedResponses =
-        Array.isArray(spec.responses) && spec.responses.length > 0
-          ? (spec.responses as ApiResponseSpec[])
-          : [createEmptyResponse('200')];
-      setResponses(parsedResponses);
-      setActiveStatusCode(parsedResponses[0].statusCode);
-    } else {
-      setName('');
-      setActionCode('');
-      setMethod('POST');
-      setPath('/');
-      setTagsText('');
-      setDescription('');
-      setRequestParams([]);
-      setBodyType('raw');
-      setContentType('application/json');
-      setRequestBodySchema(createEmptyRootSchema('RequestBody'));
-      const initialResp = createEmptyResponse('200');
-      setResponses([initialResp]);
-      setActiveStatusCode('200');
-    }
-  }, [open, editingAction]);
-
   const activeResponse = responses.find((r) => r.statusCode === activeStatusCode) ?? responses[0];
 
   const updateActiveResponse = (updater: (cur: ApiResponseSpec) => ApiResponseSpec) => {
-    setResponses((prev) => prev.map((r) => (r.statusCode === activeResponse.statusCode ? updater(r) : r)));
+    setResponses((prev) =>
+      prev.map((r) => (r.statusCode === activeResponse.statusCode ? updater(r) : r)),
+    );
+  };
+
+  const updateRequestParam = (id: string, patch: Partial<ApiParamRow>) => {
+    setRequestParams((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const updateResponseHeader = (id: string, patch: Partial<ApiHeaderRow>) => {
+    updateActiveResponse((cur) => ({
+      ...cur,
+      headers: cur.headers.map((h) => (h.id === id ? { ...h, ...patch } : h)),
+    }));
   };
 
   const handleApplySample = () => {
@@ -310,11 +321,9 @@ export function HttpApiActionSheet({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" size="xl" minWidth={620} className="gap-0 p-0">
-          <SheetHeader className="px-5 py-3.5">
-            <SheetTitle>{editingAction ? '编辑 API' : '新增 API'}</SheetTitle>
-          </SheetHeader>
+      <SheetHeader className="px-5 py-3.5">
+        <SheetTitle>{editingAction ? '编辑 API' : '新增 API'}</SheetTitle>
+      </SheetHeader>
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
             <section className="space-y-3.5">
@@ -464,11 +473,7 @@ export function HttpApiActionSheet({
                                   <Input
                                     size="sm"
                                     value={row.name}
-                                    onChange={(e) =>
-                                      setRequestParams((prev) =>
-                                        prev.map((p) => (p.id === row.id ? { ...p, name: e.target.value } : p)),
-                                      )
-                                    }
+                                    onChange={(e) => updateRequestParam(row.id, { name: e.target.value })}
                                     placeholder="参数名"
                                     className="font-mono"
                                   />
@@ -478,11 +483,7 @@ export function HttpApiActionSheet({
                                     size="sm"
                                     value={row.location}
                                     onValueChange={(val) =>
-                                      setRequestParams((prev) =>
-                                        prev.map((p) =>
-                                          p.id === row.id ? { ...p, location: val as ApiParamLocation } : p,
-                                        ),
-                                      )
+                                      updateRequestParam(row.id, { location: val as ApiParamLocation })
                                     }
                                     options={PARAM_LOCATION_OPTIONS}
                                   />
@@ -492,13 +493,9 @@ export function HttpApiActionSheet({
                                     size="sm"
                                     value={row.dataType}
                                     onValueChange={(val) =>
-                                      setRequestParams((prev) =>
-                                        prev.map((p) =>
-                                          p.id === row.id
-                                            ? { ...p, dataType: val as ApiParamRow['dataType'] }
-                                            : p,
-                                        ),
-                                      )
+                                      updateRequestParam(row.id, {
+                                        dataType: val as ApiParamRow['dataType'],
+                                      })
                                     }
                                     options={SCALAR_TYPE_OPTIONS}
                                   />
@@ -508,11 +505,7 @@ export function HttpApiActionSheet({
                                     <Checkbox
                                       checked={row.required}
                                       onCheckedChange={(checked) =>
-                                        setRequestParams((prev) =>
-                                          prev.map((p) =>
-                                            p.id === row.id ? { ...p, required: Boolean(checked) } : p,
-                                          ),
-                                        )
+                                        updateRequestParam(row.id, { required: Boolean(checked) })
                                       }
                                     />
                                   </div>
@@ -522,11 +515,7 @@ export function HttpApiActionSheet({
                                     size="sm"
                                     value={row.description}
                                     onChange={(e) =>
-                                      setRequestParams((prev) =>
-                                        prev.map((p) =>
-                                          p.id === row.id ? { ...p, description: e.target.value } : p,
-                                        ),
-                                      )
+                                      updateRequestParam(row.id, { description: e.target.value })
                                     }
                                     placeholder="描述"
                                   />
@@ -756,12 +745,7 @@ export function HttpApiActionSheet({
                                     size="sm"
                                     value={hdr.name}
                                     onChange={(e) =>
-                                      updateActiveResponse((cur) => ({
-                                        ...cur,
-                                        headers: cur.headers.map((h) =>
-                                          h.id === hdr.id ? { ...h, name: e.target.value } : h,
-                                        ),
-                                      }))
+                                      updateResponseHeader(hdr.id, { name: e.target.value })
                                     }
                                     placeholder="Header 名称"
                                     className="font-mono"
@@ -772,14 +756,9 @@ export function HttpApiActionSheet({
                                     size="sm"
                                     value={hdr.dataType}
                                     onValueChange={(val) =>
-                                      updateActiveResponse((cur) => ({
-                                        ...cur,
-                                        headers: cur.headers.map((h) =>
-                                          h.id === hdr.id
-                                            ? { ...h, dataType: val as ApiHeaderRow['dataType'] }
-                                            : h,
-                                        ),
-                                      }))
+                                      updateResponseHeader(hdr.id, {
+                                        dataType: val as ApiHeaderRow['dataType'],
+                                      })
                                     }
                                     options={SCALAR_TYPE_OPTIONS}
                                   />
@@ -789,12 +768,7 @@ export function HttpApiActionSheet({
                                     size="sm"
                                     value={hdr.description}
                                     onChange={(e) =>
-                                      updateActiveResponse((cur) => ({
-                                        ...cur,
-                                        headers: cur.headers.map((h) =>
-                                          h.id === hdr.id ? { ...h, description: e.target.value } : h,
-                                        ),
-                                      }))
+                                      updateResponseHeader(hdr.id, { description: e.target.value })
                                     }
                                     placeholder="描述"
                                   />
@@ -859,16 +833,14 @@ export function HttpApiActionSheet({
             </section>
           </div>
 
-          <SheetFooter className="flex-row justify-end gap-2 px-5 py-3">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-              取消
-            </Button>
-            <Button type="button" onClick={handleSubmit} disabled={saving}>
-              {saving ? '保存中...' : '保存'}
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+      <SheetFooter className="flex-row justify-end gap-2 px-5 py-3">
+        <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+          取消
+        </Button>
+        <Button type="button" onClick={handleSubmit} disabled={saving}>
+          {saving ? '保存中...' : '保存'}
+        </Button>
+      </SheetFooter>
 
       <Dialog open={sampleTarget !== null} onOpenChange={(next) => !next && setSampleTarget(null)}>
         <DialogContent className="sm:max-w-lg">
@@ -901,5 +873,25 @@ export function HttpApiActionSheet({
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+export function HttpApiActionSheet({
+  open,
+  onOpenChange,
+  editingAction,
+  onSave,
+}: HttpApiActionSheetProps) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="right" size="xl" minWidth={620} className="gap-0 p-0">
+        <HttpApiActionSheetBody
+          key={editingAction?.actionId ?? 'new'}
+          onOpenChange={onOpenChange}
+          editingAction={editingAction}
+          onSave={onSave}
+        />
+      </SheetContent>
+    </Sheet>
   );
 }

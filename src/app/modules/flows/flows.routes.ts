@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import type { RouteObject } from 'react-router';
+import { FlowWorkspaceLayout } from './components/layout/FlowWorkspaceLayout';
 import { FlowEditorPage } from './pages/FlowEditorPage';
 import { FlowListPage } from './pages/FlowListPage';
 import { FlowRunsPage } from './pages/FlowRunsPage';
@@ -18,15 +19,21 @@ export const flowsStandaloneRoutes: RouteObject[] = [
     element: createElement(FlowEditorPage),
   },
   {
-    path: 'flows/:id/editor',
-    element: createElement(FlowEditorPage),
-  },
-  {
-    path: 'flows/:id/runs',
-    element: createElement(FlowRunsPage),
-  },
-  {
-    path: 'flows/:id/versions',
-    element: createElement(FlowVersionsPage),
+    path: 'flows/:id',
+    element: createElement(FlowWorkspaceLayout),
+    children: [
+      {
+        path: 'editor',
+        element: createElement(FlowEditorPage),
+      },
+      {
+        path: 'runs',
+        element: createElement(FlowRunsPage),
+      },
+      {
+        path: 'versions',
+        element: createElement(FlowVersionsPage),
+      },
+    ],
   },
 ];
