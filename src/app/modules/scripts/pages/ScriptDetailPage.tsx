@@ -8,13 +8,15 @@ import {
   testScriptModule,
   updateScriptModule,
 } from '@/app/modules/scripts/api';
-import { LightCodeBlock, LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
 import {
+  extractScriptExports,
   importRefsToModuleDeps,
+  invalidateScriptTypingsCache,
+  LightCodeBlock,
+  LightCodeEditor,
   moduleDepsToImportRefs,
-} from '@/app/shared/components/editor/ScriptDependencySelector';
-import { ScriptWorkspaceEditor } from '@/app/shared/components/editor/ScriptWorkspaceEditor';
-import { extractScriptExports } from '@/app/shared/components/editor/scriptExports';
+  ScriptWorkspaceEditor,
+} from '@/app/shared/editor';
 import { Button } from '@/app/shared/components/ui/button';
 import {
   Dialog,
@@ -53,7 +55,7 @@ export function ScriptDetailPage() {
     setLoadFailed(null);
     Promise.all([
       getScriptModule(moduleId),
-      listScriptModules({ pageSize: 200 }),
+      listScriptModules({ pageSize: 100 }),
       listJsPackages(),
     ])
       .then(([detail, modulesRes, pkgList]) => {
@@ -112,6 +114,7 @@ export function ScriptDetailPage() {
       );
       setMod(updated);
       setEditDeps(updated.deps ?? []);
+      invalidateScriptTypingsCache();
       toast.success('已保存并生效');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -162,7 +165,24 @@ export function ScriptDetailPage() {
         codeOverride: editCode,
         depsOverride: editDeps,
       });
-      setTestOutput(JSON.stringify(res, null, 2));
+      if (res.succeeded) {
+        setTestRuntimeError(null);
+        setTestOutput(
+          JSON.stringify(
+            {
+              succeeded: res.succeeded,
+              durationMs: res.durationMs,
+              output: res.output,
+              logs: res.logs,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        setTestRuntimeError(res.error?.message || '脚本执行失败');
+        setTestOutput(null);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setTestRuntimeError(msg);
@@ -238,13 +258,13 @@ export function ScriptDetailPage() {
       <ScriptWorkspaceEditor
         value={editCode}
         onChange={setEditCode}
-        placeholder="编写 CommonJS 共享脚本，支持 module.exports 导出方法"
+        placeholder="编写共享脚本模块，使用 export default { ... } 导出方法"
         imports={importRefs}
         onImportsChange={(nextImports) => setEditDeps(importRefsToModuleDeps(nextImports))}
         scriptModules={allModules}
         jsPackages={allPackages}
         excludeModuleCode={mod.moduleCode}
-        scriptInsertFormat="require"
+        scriptInsertFormat="identifier"
       />
 
       <Dialog open={showTestModal} onOpenChange={setShowTestModal}>

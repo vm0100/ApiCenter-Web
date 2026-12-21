@@ -10,8 +10,12 @@ import type {
   ParamMappingSpec,
   ScriptImportRef,
 } from '../src/app/shared/types/apicenter.ts';
-import { getVarDeclareSchema } from '../src/app/shared/lib/flowUtils.ts';
-import { newId, validateOutboundUrl, type ApiCenterStore, type StoredFlowRecord } from './store.ts';
+import {
+  combineNodePath,
+  getBranchPathSegment,
+  getVarDeclareSchema,
+} from '../src/app/shared/lib/flowUtils.ts';
+import { newId, type ApiCenterStore, type StoredFlowRecord } from './store.ts';
 
 export interface DebugExecuteInput {
   path?: Record<string, unknown>;
@@ -27,10 +31,34 @@ interface ExecContext {
   request?: Record<string, unknown>;
   trigger?: Record<string, unknown>;
   vars: Record<string, unknown>;
-  steps: Record<string, { output?: unknown; error?: unknown }>;
+  steps: Record<string, unknown>;
   global: Record<string, unknown>;
   env: Record<string, unknown>;
   locals: Record<string, unknown>;
+}
+
+function setNestedStepEntry(
+  stepsRoot: Record<string, unknown>,
+  nodePath: string,
+  entry: { output?: unknown; error?: unknown },
+): void {
+  const segments = nodePath.split('/').filter(Boolean);
+  if (segments.length === 0) return;
+  let current = stepsRoot;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i];
+    const existing = current[seg];
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+      current[seg] = {};
+    }
+    current = current[seg] as Record<string, unknown>;
+  }
+  const leafKey = segments[segments.length - 1];
+  const prevLeaf = current[leafKey];
+  current[leafKey] =
+    prevLeaf && typeof prevLeaf === 'object' && !Array.isArray(prevLeaf)
+      ? { ...(prevLeaf as Record<string, unknown>), ...entry }
+      : entry;
 }
 
 class FlowExecutionError extends Error {
@@ -231,6 +259,11 @@ function runScriptExpression(
     const steps = __ctx.steps;
     const global = __ctx.global;
     const env = __ctx.env;
+    const fn = {
+      nowIso: () => new Date().toISOString(),
+      nowUnixMs: () => Date.now(),
+      nowUnixSec: () => Math.floor(Date.now() / 1000),
+    };
     ${localBindings}
     ${depBindings}
     const __res = (function() {
@@ -396,6 +429,7 @@ export async function executeFlowDebug(
       rawPath,
       rawQuery,
       clientIp: '127.0.0.1',
+      traceId,
       path: pathParams,
       query: queryParams,
       header: headerParams,
@@ -430,14 +464,14 @@ export async function executeFlowDebug(
       header: headerParams,
       ...(debugInput.body !== undefined ? { body: debugInput.body } : {}),
     };
-    ctx.steps[dsl.trigger.id] = { output: triggerOutput };
+    setNestedStepEntry(ctx.steps, dsl.trigger.name, { output: triggerOutput });
     nodes.push({
       seqNo: seqNo++,
       parentSeqNo: null,
-      nodeId: dsl.trigger.id,
+      nodeId: dsl.trigger.name,
       nodeType: dsl.trigger.type,
       nodeName: dsl.trigger.name,
-      scopePath: `root/${dsl.trigger.id}`,
+      scopePath: `root/${dsl.trigger.name}`,
       iterationIndex: null,
       attempt: 1,
       status: 'succeeded',
@@ -465,14 +499,14 @@ export async function executeFlowDebug(
       scheduledTime,
       staticInput,
     };
-    ctx.steps[dsl.trigger.id] = { output: ctx.trigger };
+    setNestedStepEntry(ctx.steps, dsl.trigger.name, { output: ctx.trigger });
     nodes.push({
       seqNo: seqNo++,
       parentSeqNo: null,
-      nodeId: dsl.trigger.id,
+      nodeId: dsl.trigger.name,
       nodeType: dsl.trigger.type,
       nodeName: dsl.trigger.name,
-      scopePath: `root/${dsl.trigger.id}`,
+      scopePath: `root/${dsl.trigger.name}`,
       iterationIndex: null,
       attempt: 1,
       status: 'succeeded',
@@ -489,13 +523,15 @@ export async function executeFlowDebug(
 
   const runNodeList = async (
     list: FlowNode[],
+    parentPath: string | null,
     parentScope: string,
     parentSeq: number | null,
     iterationIndex: number | null = null,
   ): Promise<void> => {
     for (const node of list) {
       if (node.disabled) continue;
-      const scopePath = `${parentScope}/${node.id}`;
+      const nodePath = combineNodePath(parentPath, node.name);
+      const scopePath = `${parentScope}/${node.name}`;
       const mySeq = seqNo++;
       const nodeStartMs = Date.now();
       const nodeStartedAt = new Date(nodeStartMs).toISOString();
@@ -588,21 +624,6 @@ export async function executeFlowDebug(
             }
             break;
           }
-          case 'json_transform': {
-            if (node.config.mode === 'parse') {
-              const raw = evalParamSpec(node.config.source, ctx, store);
-              nodeInput = raw;
-              nodeOutput = typeof raw === 'string' ? JSON.parse(raw) : raw;
-            } else if (node.config.mode === 'stringify') {
-              const src = evalParamSpec(node.config.source, ctx, store);
-              nodeInput = src;
-              nodeOutput = JSON.stringify(src);
-            } else {
-              nodeOutput = evalParamSpec(node.config.mapping, ctx, store);
-              nodeInput = nodeOutput;
-            }
-            break;
-          }
           case 'condition': {
             let matched = node.config.branches.find((b) => {
               if (b.isDefault) return false;
@@ -622,14 +643,14 @@ export async function executeFlowDebug(
             nodeOutput = matched
               ? { matchedBranchId: matched.id, matchedLabel: matched.label }
               : { matchedBranchId: null, matchedLabel: null };
-            ctx.steps[node.id] = { output: nodeOutput };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
             nodes.push({
               seqNo: mySeq,
               parentSeqNo: parentSeq,
-              nodeId: node.id,
+              nodeId: nodePath,
               nodeType: node.type,
               nodeName: node.name,
-              scopePath,
+              scopePath: parentScope,
               iterationIndex,
               attempt: 1,
               status: 'succeeded',
@@ -638,12 +659,13 @@ export async function executeFlowDebug(
               truncated: false,
               input: nodeInput,
               output: nodeOutput,
-              meta: { nodeType: node.type },
+              meta: { nodeType: node.type, ...(matched ? { matchedBranchId: matched.id } : {}) },
               logs: matched ? [{ level: 'info', message: `命中分支「${matched.label}」`, timestamp: nodeStartedAt }] : [],
               error: null,
             });
             if (matched) {
-              await runNodeList(matched.steps, `${scopePath}[${matched.id}]`, mySeq, iterationIndex);
+              const seg = getBranchPathSegment(node, matched);
+              await runNodeList(matched.steps, combineNodePath(nodePath, seg), `${scopePath}[${seg}]`, mySeq, iterationIndex);
             }
             continue;
           }
@@ -655,14 +677,14 @@ export async function executeFlowDebug(
             const indexAlias = node.config.indexAlias || 'index';
             nodeInput = { totalCount: items.length };
             nodeOutput = { totalCount: items.length, completedCount: capped.length };
-            ctx.steps[node.id] = { output: nodeOutput };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
             nodes.push({
               seqNo: mySeq,
               parentSeqNo: parentSeq,
-              nodeId: node.id,
+              nodeId: nodePath,
               nodeType: node.type,
               nodeName: node.name,
-              scopePath,
+              scopePath: parentScope,
               iterationIndex,
               attempt: 1,
               status: 'succeeded',
@@ -679,65 +701,24 @@ export async function executeFlowDebug(
               const prevLocals = ctx.locals;
               ctx.locals = { ...prevLocals, [itemAlias]: capped[idx], [indexAlias]: idx };
               try {
-                await runNodeList(node.config.steps, `${scopePath}[${idx}]`, mySeq, idx);
+                await runNodeList(node.config.steps, nodePath, `${scopePath}[${idx}]`, mySeq, idx);
               } finally {
                 ctx.locals = prevLocals;
               }
             }
-            continue;
-          }
-          case 'while': {
-            const maxIter = Math.max(1, node.config.maxIterations || 20);
-            const indexAlias = node.config.indexAlias || 'index';
-            let completed = 0;
-            nodeInput = { conditionExpr: node.config.conditionExpr, maxIterations: maxIter };
-            nodes.push({
-              seqNo: mySeq,
-              parentSeqNo: parentSeq,
-              nodeId: node.id,
-              nodeType: node.type,
-              nodeName: node.name,
-              scopePath,
-              iterationIndex,
-              attempt: 1,
-              status: 'succeeded',
-              startedAt: nodeStartedAt,
-              durationMs: 1,
-              truncated: false,
-              input: nodeInput,
-              output: { completedCount: 0 },
-              meta: { nodeType: node.type },
-              logs: [],
-              error: null,
-            });
-            while (completed < maxIter) {
-              const iterCtx: ExecContext = { ...ctx, locals: { ...ctx.locals, [indexAlias]: completed } };
-              const shouldContinue = Boolean(runScriptExpression(node.config.conditionExpr || 'false', iterCtx, store));
-              if (!shouldContinue) break;
-              const prevLocals = ctx.locals;
-              ctx.locals = { ...prevLocals, [indexAlias]: completed };
-              try {
-                await runNodeList(node.config.steps, `${scopePath}[${completed}]`, mySeq, completed);
-              } finally {
-                ctx.locals = prevLocals;
-              }
-              completed += 1;
-            }
-            nodeOutput = { completedCount: completed };
-            ctx.steps[node.id] = { output: nodeOutput };
             continue;
           }
           case 'parallel': {
             nodeInput = { branches: node.config.branches.map((b) => b.name) };
             nodeOutput = { branchCount: node.config.branches.length };
-            ctx.steps[node.id] = { output: nodeOutput };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
             nodes.push({
               seqNo: mySeq,
               parentSeqNo: parentSeq,
-              nodeId: node.id,
+              nodeId: nodePath,
               nodeType: node.type,
               nodeName: node.name,
-              scopePath,
+              scopePath: parentScope,
               iterationIndex,
               attempt: 1,
               status: 'succeeded',
@@ -751,21 +732,22 @@ export async function executeFlowDebug(
               error: null,
             });
             for (const b of node.config.branches) {
-              await runNodeList(b.steps, `${scopePath}[${b.id}]`, mySeq, iterationIndex);
+              const seg = getBranchPathSegment(node, b);
+              await runNodeList(b.steps, combineNodePath(nodePath, seg), `${scopePath}[${seg}]`, mySeq, iterationIndex);
             }
             continue;
           }
           case 'try_catch': {
-            nodeInput = { catchErrorCodes: node.config.catchErrorCodes };
+            nodeInput = {};
             nodeOutput = { status: 'entered' };
-            ctx.steps[node.id] = { output: nodeOutput };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
             nodes.push({
               seqNo: mySeq,
               parentSeqNo: parentSeq,
-              nodeId: node.id,
+              nodeId: nodePath,
               nodeType: node.type,
               nodeName: node.name,
-              scopePath,
+              scopePath: parentScope,
               iterationIndex,
               attempt: 1,
               status: 'succeeded',
@@ -779,23 +761,31 @@ export async function executeFlowDebug(
               error: null,
             });
             try {
-              await runNodeList(node.config.trySteps, `${scopePath}[try]`, mySeq, iterationIndex);
+              await runNodeList(node.config.trySteps, combineNodePath(nodePath, 'try'), `${scopePath}[try]`, mySeq, iterationIndex);
             } catch (err) {
               if (err instanceof EarlyReturnSignal) throw err;
               const fErr =
                 err instanceof FlowExecutionError
                   ? err
                   : new FlowExecutionError('FLOW_STEP_ERROR', err instanceof Error ? err.message : String(err));
-              ctx.vars.__error = {
+              const prevError = ctx.locals.error;
+              ctx.locals.error = {
                 code: fErr.code,
                 message: fErr.message,
+                nodeId: fErr.nodeId ?? '',
+                nodeName: '',
+                scopePath,
                 httpStatus: fErr.httpStatus ?? 500,
                 details: fErr.details ?? null,
               };
-              await runNodeList(node.config.catchSteps, `${scopePath}[catch]`, mySeq, iterationIndex);
-            } finally {
-              if (node.config.finallySteps.length > 0) {
-                await runNodeList(node.config.finallySteps, `${scopePath}[finally]`, mySeq, iterationIndex);
+              try {
+                await runNodeList(node.config.catchSteps, combineNodePath(nodePath, 'catch'), `${scopePath}[catch]`, mySeq, iterationIndex);
+              } finally {
+                if (prevError === undefined) {
+                  delete ctx.locals.error;
+                } else {
+                  ctx.locals.error = prevError;
+                }
               }
             }
             continue;
@@ -806,7 +796,7 @@ export async function executeFlowDebug(
             nodeInput = { errorCode: node.config.errorCode, httpStatusCode: node.config.httpStatusCode, message: msgVal };
             throw new FlowExecutionError(node.config.errorCode || 'CUSTOM_ERROR', String(msgVal ?? '自定义异常'), {
               httpStatus: node.config.httpStatusCode,
-              nodeId: node.id,
+              nodeId: nodePath,
               details: detailsVal,
             });
           }
@@ -819,14 +809,14 @@ export async function executeFlowDebug(
             }
             nodeInput = { statusCode: statusVal };
             nodeOutput = { statusCode: statusVal, body: bodyVal };
-            ctx.steps[node.id] = { output: nodeOutput };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
             nodes.push({
               seqNo: mySeq,
               parentSeqNo: parentSeq,
-              nodeId: node.id,
+              nodeId: nodePath,
               nodeType: node.type,
               nodeName: node.name,
-              scopePath,
+              scopePath: parentScope,
               iterationIndex,
               attempt: 1,
               status: 'succeeded',
@@ -845,65 +835,6 @@ export async function executeFlowDebug(
                 : null,
               { earlyReturn: true, statusCode: statusVal },
             );
-          }
-          case 'http_request': {
-            const urlVal = String(evalParamSpec(node.config.url, ctx, store) ?? '');
-            const queryObj: Record<string, unknown> = {};
-            for (const [k, v] of Object.entries(node.config.query ?? {})) {
-              queryObj[k] = evalParamSpec(v, ctx, store);
-            }
-            const headerObj: Record<string, string> = {};
-            for (const [k, v] of Object.entries(node.config.headers ?? {})) {
-              headerObj[k] = String(evalParamSpec(v, ctx, store) ?? '');
-            }
-            const bodyVal =
-              node.config.bodyMode !== 'none' && node.config.body
-                ? evalParamSpec(node.config.body, ctx, store)
-                : undefined;
-            nodeInput = { method: node.config.method, url: urlVal, query: queryObj, headers: headerObj, body: bodyVal };
-
-            const ssrfCheck = validateOutboundUrl(urlVal, store.runtimeSettings.blockPrivateNetworks);
-            if (!ssrfCheck.ok) {
-              throw new FlowExecutionError(ssrfCheck.code, ssrfCheck.message, { nodeId: node.id });
-            }
-            const parsedHost = ssrfCheck.url.hostname.toLowerCase();
-            if (parsedHost.endsWith('.example') || parsedHost.endsWith('.example.com')) {
-              nodeOutput = { statusCode: 200, headers: { 'content-type': 'application/json' }, body: { ok: true, simulated: true, url: urlVal } };
-            } else {
-              const reqUrl = new URL(ssrfCheck.url.toString());
-              for (const [k, v] of Object.entries(queryObj)) {
-                if (v !== undefined && v !== null) reqUrl.searchParams.set(k, String(v));
-              }
-              const resp = await fetch(reqUrl, {
-                method: node.config.method,
-                headers: {
-                  ...(bodyVal !== undefined ? { 'Content-Type': 'application/json' } : {}),
-                  ...headerObj,
-                },
-                body: bodyVal !== undefined && node.config.method !== 'GET' ? JSON.stringify(bodyVal) : undefined,
-                signal: AbortSignal.timeout(Math.min(10000, node.config.timeoutMs || 5000)),
-              });
-              const text = await resp.text();
-              let parsedRespBody: unknown = text;
-              try {
-                parsedRespBody = JSON.parse(text);
-              } catch {
-                // Keep plain text when response is non-JSON
-              }
-              nodeOutput = {
-                statusCode: resp.status,
-                headers: Object.fromEntries(resp.headers.entries()),
-                body: parsedRespBody,
-              };
-              if (node.config.failOnHttpError && !resp.ok) {
-                throw new FlowExecutionError('HTTP_UPSTREAM_ERROR', `上游返回 HTTP ${resp.status}`, {
-                  httpStatus: resp.status,
-                  nodeId: node.id,
-                  details: nodeOutput,
-                });
-              }
-            }
-            break;
           }
           case 'connector_invoke': {
             const paramsOut: Record<string, unknown> = {};
@@ -957,14 +888,14 @@ export async function executeFlowDebug(
           case 'db_transaction': {
             nodeInput = { connectionCode: node.config.connectionCode };
             nodeOutput = { committed: true };
-            ctx.steps[node.id] = { output: nodeOutput };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
             nodes.push({
               seqNo: mySeq,
               parentSeqNo: parentSeq,
-              nodeId: node.id,
+              nodeId: nodePath,
               nodeType: node.type,
               nodeName: node.name,
-              scopePath,
+              scopePath: parentScope,
               iterationIndex,
               attempt: 1,
               status: 'succeeded',
@@ -977,29 +908,22 @@ export async function executeFlowDebug(
               logs: [],
               error: null,
             });
-            await runNodeList(node.config.steps, `${scopePath}[tx]`, mySeq, iterationIndex);
+            await runNodeList(node.config.steps, nodePath, `${scopePath}[tx]`, mySeq, iterationIndex);
             continue;
-          }
-          case 'cache_op': {
-            const keyVal = String(evalParamSpec(node.config.key, ctx, store) ?? '');
-            const valVal = node.config.value ? evalParamSpec(node.config.value, ctx, store) : undefined;
-            nodeInput = { operation: node.config.operation, key: keyVal, value: valVal };
-            nodeOutput = { ok: true, operation: node.config.operation, key: keyVal, value: valVal ?? null };
-            break;
           }
           default:
             nodeOutput = { ok: true };
             break;
         }
 
-        ctx.steps[node.id] = { output: nodeOutput };
+        setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
         nodes.push({
           seqNo: mySeq,
           parentSeqNo: parentSeq,
-          nodeId: node.id,
+          nodeId: nodePath,
           nodeType: node.type,
           nodeName: node.name,
-          scopePath,
+          scopePath: parentScope,
           iterationIndex,
           attempt: 1,
           status: 'succeeded',
@@ -1018,26 +942,26 @@ export async function executeFlowDebug(
           err instanceof FlowExecutionError
             ? err
             : new FlowExecutionError('NODE_EXECUTION_FAILED', err instanceof Error ? err.message : String(err), {
-                nodeId: node.id,
+                nodeId: nodePath,
               });
 
         const errObj = {
           code: fErr.code,
           message: fErr.message,
-          nodeId: node.id,
+          nodeId: nodePath,
           ...(fErr.httpStatus ? { httpStatus: fErr.httpStatus } : {}),
           ...(fErr.details !== undefined ? { details: fErr.details } : {}),
         };
 
         if (node.errorPolicy?.mode === 'continue') {
-          ctx.steps[node.id] = { output: null, error: errObj };
+          setNestedStepEntry(ctx.steps, nodePath, { output: null, error: errObj });
           nodes.push({
             seqNo: mySeq,
             parentSeqNo: parentSeq,
-            nodeId: node.id,
+            nodeId: nodePath,
             nodeType: node.type,
             nodeName: node.name,
-            scopePath,
+            scopePath: parentScope,
             iterationIndex,
             attempt: 1,
             status: 'degraded',
@@ -1056,10 +980,10 @@ export async function executeFlowDebug(
         nodes.push({
           seqNo: mySeq,
           parentSeqNo: parentSeq,
-          nodeId: node.id,
+          nodeId: nodePath,
           nodeType: node.type,
           nodeName: node.name,
-          scopePath,
+          scopePath: parentScope,
           iterationIndex,
           attempt: 1,
           status: 'failed',
@@ -1078,7 +1002,7 @@ export async function executeFlowDebug(
   };
 
   try {
-    await runNodeList(dsl.steps, 'root', null);
+    await runNodeList(dsl.steps, null, 'root', null);
 
     if (dsl.response && dsl.response.type === 'api_response') {
       const respNode = dsl.response;
@@ -1098,10 +1022,10 @@ export async function executeFlowDebug(
       nodes.push({
         seqNo: seqNo++,
         parentSeqNo: null,
-        nodeId: respNode.id,
+        nodeId: respNode.name,
         nodeType: respNode.type,
         nodeName: respNode.name,
-        scopePath: `root/${respNode.id}`,
+        scopePath: `root/${respNode.name}`,
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',

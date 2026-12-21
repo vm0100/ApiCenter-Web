@@ -12,6 +12,8 @@ import {
   cloneNodeWithNewIds,
   findNodeById,
   findNodeLocation,
+  generateUniqueSiblingName,
+  getNodePath,
   getSlotSteps,
 } from '@/app/shared/lib/flowUtils';
 
@@ -53,7 +55,7 @@ interface FlowEditorState {
   setDraggingSource: (source: DragSource | null) => void;
   setSaving: (saving: boolean) => void;
   setDiagnostics: (diagnostics: ValidationDiagnostic[]) => void;
-  markSaved: (newRowVersion: number, diagnostics: ValidationDiagnostic[]) => void;
+  markSaved: (newRowVersion: number, diagnostics: ValidationDiagnostic[], savedDsl?: FlowDefinition) => void;
   markPublished: () => void;
   activateDraft: (payload: FlowDetailDto) => void;
 }
@@ -109,7 +111,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       isDirty: false,
       saving: false,
       triggerSelected: true,
-      selectedNodeId: dsl.trigger.id,
+      selectedNodeId: dsl.trigger.name,
       zoom: 1,
       diagnosticsByNode: {},
       past: [],
@@ -152,7 +154,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     set({
       dsl: next,
       triggerSelected: true,
-      selectedNodeId: next.trigger.id,
+      selectedNodeId: next.trigger.name,
       past: triggerSelected || Boolean(flowId) ? pushPast(past, dsl) : past,
       future: [],
       isDirty: true,
@@ -164,7 +166,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     if (!dsl) return;
     set({
       triggerSelected: false,
-      selectedNodeId: dsl.trigger.id,
+      selectedNodeId: dsl.trigger.name,
       isDirty: true,
       diagnosticsByNode: {},
     });
@@ -180,13 +182,15 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     const next = structuredClone(dsl);
     const arr = getSlotSteps(next, target.parentNodeId, target.slot);
     if (!arr) return;
+    const inserted = structuredClone(node);
+    inserted.name = generateUniqueSiblingName(inserted.name, arr);
     const idx = Math.max(0, Math.min(arr.length, target.index));
-    arr.splice(idx, 0, node);
+    arr.splice(idx, 0, inserted);
     set({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: node.id,
+      selectedNodeId: getNodePath(next, inserted),
       isDirty: true,
     });
   },
@@ -204,6 +208,9 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     const [moving] = oldArr.splice(oldLoc.index, 1);
     const newArr = getSlotSteps(next, target.parentNodeId, target.slot);
     if (!newArr || !moving) return;
+    if (oldLoc.parentNodeId !== target.parentNodeId || oldLoc.slot !== target.slot) {
+      moving.name = generateUniqueSiblingName(moving.name, newArr);
+    }
     let insertIdx = target.index;
     if (oldLoc.parentNodeId === target.parentNodeId && oldLoc.slot === target.slot && oldLoc.index < insertIdx) {
       insertIdx -= 1;
@@ -213,7 +220,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: moving.id,
+      selectedNodeId: getNodePath(next, moving),
       isDirty: true,
     });
   },
@@ -223,19 +230,19 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     if (!dsl) return;
     const next = structuredClone(dsl);
     let target: FlowNode | null = null;
-    if (next.trigger.id === nodeId) target = next.trigger;
-    else if (next.response?.id === nodeId) target = next.response;
+    if (next.trigger.name === nodeId) target = next.trigger;
+    else if (next.response?.name === nodeId) target = next.response;
     else target = findNodeById(next.steps, nodeId);
     if (!target) return;
     updater(target);
-    if (next.trigger.id === nodeId) {
+    if (target === next.trigger) {
       next.name = target.name;
     }
     set({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: target.id,
+      selectedNodeId: getNodePath(next, target),
       isDirty: true,
     });
   },
@@ -243,30 +250,32 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
   deleteNode: (nodeId) => {
     const { dsl, past, selectedNodeId } = get();
     if (!dsl) return;
-    if (nodeId === dsl.trigger.id || nodeId === dsl.response?.id) return;
+    if (nodeId === dsl.trigger.name || nodeId === dsl.response?.name) return;
     const next = structuredClone(dsl);
     const loc = findNodeLocation(next, nodeId);
     if (!loc) return;
     const arr = getSlotSteps(next, loc.parentNodeId, loc.slot);
     if (!arr) return;
     arr.splice(loc.index, 1);
+    const selectionDeleted =
+      selectedNodeId === nodeId || (selectedNodeId?.startsWith(`${nodeId}/`) ?? false);
     set({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: selectedNodeId === nodeId ? next.trigger.id : selectedNodeId,
+      selectedNodeId: selectionDeleted ? next.trigger.name : selectedNodeId,
       isDirty: true,
     });
   },
 
   duplicateNode: (nodeId) => {
     const { dsl } = get();
-    if (!dsl || nodeId === dsl.trigger.id || nodeId === dsl.response?.id) return;
+    if (!dsl || nodeId === dsl.trigger.name || nodeId === dsl.response?.name) return;
     const node = findNodeById(dsl.steps, nodeId);
     const loc = findNodeLocation(dsl, nodeId);
     if (!node || !loc) return;
-    const fresh = cloneNodeWithNewIds(node, dsl);
-    fresh.name = `${node.name} 副本`;
+    const siblings = getSlotSteps(dsl, loc.parentNodeId, loc.slot) ?? dsl.steps;
+    const fresh = cloneNodeWithNewIds(node, dsl, siblings);
     get().insertNode({ parentNodeId: loc.parentNodeId, slot: loc.slot, index: loc.index + 1 }, fresh);
   },
 
@@ -280,8 +289,9 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
   pasteNode: () => {
     const { dsl, clipboard, selectedNodeId } = get();
     if (!dsl || !clipboard) return;
-    const fresh = cloneNodeWithNewIds(clipboard, dsl);
     const loc = selectedNodeId ? findNodeLocation(dsl, selectedNodeId) : null;
+    const siblings = loc ? (getSlotSteps(dsl, loc.parentNodeId, loc.slot) ?? dsl.steps) : dsl.steps;
+    const fresh = cloneNodeWithNewIds(clipboard, dsl, siblings);
     if (loc) {
       get().insertNode({ parentNodeId: loc.parentNodeId, slot: loc.slot, index: loc.index + 1 }, fresh);
     } else {
@@ -319,8 +329,9 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
   setDraggingSource: (source) => set({ draggingSource: source }),
   setSaving: (saving) => set({ saving }),
   setDiagnostics: (diagnostics) => set({ diagnosticsByNode: groupDiagnostics(diagnostics) }),
-  markSaved: (newRowVersion, diagnostics) =>
+  markSaved: (newRowVersion, diagnostics, savedDsl) =>
     set({
+      ...(savedDsl ? { dsl: structuredClone(savedDsl) } : {}),
       rowVersion: newRowVersion,
       isDirty: false,
       saving: false,

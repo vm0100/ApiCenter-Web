@@ -1,13 +1,14 @@
-import type { ScriptCompletionModule, ScriptCompletionPackage } from './scriptExports';
-
 export const APICENTER_MONACO_THEME = 'apicenter-light';
 
 export type SupportedMonacoLanguage = 'javascript' | 'sql' | 'json' | 'plaintext';
 
+export interface EditorExtraLib {
+  filePath: string;
+  content: string;
+}
+
 export interface EditorCompletionContext {
   sqlParams?: string[];
-  jsModules?: ScriptCompletionModule[];
-  jsPackages?: ScriptCompletionPackage[];
 }
 
 const completionContextRegistry = new Map<string, EditorCompletionContext>();

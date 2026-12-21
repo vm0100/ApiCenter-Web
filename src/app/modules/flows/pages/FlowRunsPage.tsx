@@ -137,7 +137,7 @@ export function FlowRunsPage() {
           setSelectedNodeId(failure.nodeId);
           setActiveIterations(failure.iterations);
         } else {
-          setSelectedNodeId(d.flowDsl.trigger.id);
+          setSelectedNodeId(d.flowDsl?.trigger?.name ?? null);
           setActiveIterations({});
         }
       })
@@ -336,22 +336,24 @@ export function FlowRunsPage() {
               </div>
 
               <div className="min-h-0 flex-1 overflow-hidden">
-                <FlowCanvas
-                  dsl={detail.flowDsl}
-                  selectedNodeId={selectedNodeId}
-                  zoom={1}
-                  readOnly
-                  projectedStates={projected}
-                  replayNodes={detail.nodes}
-                  activeIterations={activeIterations}
-                  onSelectNode={(nodeId) => {
-                    setSelectedNodeId(nodeId);
-                    setSelectedAttemptIdx(0);
-                  }}
-                  onChangeLoopIteration={(loopNodeId, iter) =>
-                    setActiveIterations((prev) => ({ ...prev, [loopNodeId]: iter }))
-                  }
-                />
+                {detail.flowDsl ? (
+                  <FlowCanvas
+                    dsl={detail.flowDsl}
+                    selectedNodeId={selectedNodeId}
+                    zoom={1}
+                    readOnly
+                    projectedStates={projected}
+                    replayNodes={detail.nodes}
+                    activeIterations={activeIterations}
+                    onSelectNode={(nodeId) => {
+                      setSelectedNodeId(nodeId);
+                      setSelectedAttemptIdx(0);
+                    }}
+                    onChangeLoopIteration={(loopNodeId, iter) =>
+                      setActiveIterations((prev) => ({ ...prev, [loopNodeId]: iter }))
+                    }
+                  />
+                ) : null}
               </div>
 
               <ReplayWaterfallFooter

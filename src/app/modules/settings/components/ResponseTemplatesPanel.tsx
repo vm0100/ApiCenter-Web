@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { AlertTriangle, Braces, RotateCcw } from 'lucide-react';
-import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeEditor } from '@/app/shared/editor';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';

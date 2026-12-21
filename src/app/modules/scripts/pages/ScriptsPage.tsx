@@ -28,6 +28,7 @@ import { Input } from '@/app/shared/components/ui/input';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { Separator } from '@/app/shared/components/ui/separator';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
+import { invalidateScriptTypingsCache } from '@/app/shared/editor';
 import { toast } from '@/app/shared/lib/toast';
 import { cn } from '@/app/shared/lib/utils';
 import type { JsPackageDto, ScriptGroupDto, ScriptModuleDto } from '@/app/shared/types/apicenter';
@@ -186,9 +187,11 @@ export function ScriptsPage() {
     try {
       if (pendingDelete.kind === 'module') {
         await deleteScriptModule(pendingDelete.item.moduleId);
+        invalidateScriptTypingsCache();
         toast.success('脚本模块已删除');
       } else {
         await deleteJsPackage(pendingDelete.item.packageId);
+        invalidateScriptTypingsCache();
         toast.success('JS 包已删除');
       }
       setPendingDelete(null);
@@ -247,6 +250,7 @@ export function ScriptsPage() {
         bundleCode: replaceForm.bundleCode,
       });
       setReplacingPkg(null);
+      invalidateScriptTypingsCache();
       toast.success('JS 包版本已更新');
       await loadCurrentTab();
     } catch (e) {

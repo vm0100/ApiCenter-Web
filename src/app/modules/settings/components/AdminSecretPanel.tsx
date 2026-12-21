@@ -3,14 +3,17 @@ import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';
 
 export interface AdminSecretErrors {
+  currentSecret?: string;
   newSecret?: string;
   confirmSecret?: string;
 }
 
 interface AdminSecretPanelProps {
+  currentSecret: string;
   newSecret: string;
   confirmSecret: string;
   errors: AdminSecretErrors;
+  onCurrentSecretChange: (value: string) => void;
   onNewSecretChange: (value: string) => void;
   onConfirmSecretChange: (value: string) => void;
   onClearError: (field: keyof AdminSecretErrors) => void;
@@ -18,9 +21,11 @@ interface AdminSecretPanelProps {
 }
 
 export function AdminSecretPanel({
+  currentSecret,
   newSecret,
   confirmSecret,
   errors,
+  onCurrentSecretChange,
   onNewSecretChange,
   onConfirmSecretChange,
   onClearError,
@@ -38,6 +43,24 @@ export function AdminSecretPanel({
 
         <div className="space-y-5">
           <div className="space-y-1.5">
+            <Label htmlFor="current-admin-secret" className="text-foreground">
+              旧管理密钥 <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="current-admin-secret"
+              type="password"
+              aria-invalid={Boolean(errors.currentSecret)}
+              value={currentSecret}
+              onChange={(e) => {
+                onCurrentSecretChange(e.target.value);
+                if (errors.currentSecret) onClearError('currentSecret');
+              }}
+              placeholder="请输入当前生效的管理密钥"
+            />
+            {errors.currentSecret && <p className="text-[11px] text-destructive">{errors.currentSecret}</p>}
+          </div>
+
+          <div className="space-y-1.5">
             <Label htmlFor="new-admin-secret" className="text-foreground">
               新管理密钥 <span className="text-destructive">*</span>
             </Label>
@@ -50,7 +73,7 @@ export function AdminSecretPanel({
                 onNewSecretChange(e.target.value);
                 if (errors.newSecret) onClearError('newSecret');
               }}
-              placeholder="至少 6 位字符，建议包含字母与数字"
+              placeholder="至少 8 位字符，建议包含字母与数字"
             />
             {errors.newSecret && <p className="text-[11px] text-destructive">{errors.newSecret}</p>}
           </div>

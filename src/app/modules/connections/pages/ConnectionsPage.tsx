@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Plus, Search, Trash2 } from 'lucide-react';
-import { deleteConnection, listConnections } from '../api';
+import { deleteConnection, listConnections, listConnectorDescriptors } from '../api';
+import { ConnectorIconBadge } from '@/app/shared/components/ConnectorIconBadge';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/app/shared/components/ui/card';
@@ -14,19 +15,41 @@ import {
   DialogTitle,
 } from '@/app/shared/components/ui/dialog';
 import { Input } from '@/app/shared/components/ui/input';
-import { getConnectionEndpoint, getConnectionProviderVisual } from '@/app/shared/lib/connectionVisuals';
+import { getConnectionEndpoint } from '@/app/shared/lib/connectionVisuals';
 import { toast } from '@/app/shared/lib/toast';
-import { cn } from '@/app/shared/lib/utils';
-import type { ConnectionDto } from '@/app/shared/types/apicenter';
+import type { ConnectionDto, ConnectorDescriptor } from '@/app/shared/types/apicenter';
 import { CreateConnectionWizard } from '../components/CreateConnectionWizard';
 
 export function ConnectionsPage() {
   const navigate = useNavigate();
   const [connections, setConnections] = useState<ConnectionDto[]>([]);
+  const [descriptors, setDescriptors] = useState<ConnectorDescriptor[]>([]);
   const [keyword, setKeyword] = useState('');
   const [showCreateWizard, setShowCreateWizard] = useState(false);
   const [deletingConn, setDeletingConn] = useState<ConnectionDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    listConnectorDescriptors()
+      .then((list) => {
+        if (active) setDescriptors(list);
+      })
+      .catch(() => {
+        // Fallback to built-in icon visuals when descriptor endpoint is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const descriptorMap = useMemo(() => {
+    const map = new Map<string, ConnectorDescriptor>();
+    for (const d of descriptors) {
+      map.set(d.providerCode, d);
+    }
+    return map;
+  }, [descriptors]);
 
   useEffect(() => {
     let active = true;
@@ -96,8 +119,7 @@ export function ConnectionsPage() {
         ) : (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {connections.map((conn) => {
-              const visual = getConnectionProviderVisual(conn.providerType);
-              const Icon = visual.Icon;
+              const descriptor = descriptorMap.get(conn.providerType);
               const endpoint = getConnectionEndpoint(conn);
               const healthy = Boolean(conn.health?.healthy);
 
@@ -109,17 +131,10 @@ export function ConnectionsPage() {
                   className="group cursor-pointer gap-0 py-0 transition-all hover:border-primary/40 hover:shadow-sm"
                 >
                   <CardContent className="flex items-start gap-3 p-4">
-                    <div
-                      className={cn(
-                        'flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg',
-                        visual.bgClass,
-                      )}
-                    >
-                      <Icon className="h-4 w-4" />
-                      <span className="mt-0.5 text-[9px] leading-none font-semibold tracking-tight opacity-90">
-                        {visual.shortTag}
-                      </span>
-                    </div>
+                    <ConnectorIconBadge
+                      providerCode={conn.providerType}
+                      icon={descriptor?.icon}
+                    />
 
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-semibold text-foreground group-hover:text-primary">

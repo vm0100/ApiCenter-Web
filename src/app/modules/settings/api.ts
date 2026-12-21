@@ -15,11 +15,12 @@ export function updateRuntimeSettings(
 }
 
 export function updateAdminSecret(
+  currentSecret: string,
   newSecret: string,
 ): Promise<{ configured: boolean; updatedAt: string | null }> {
   return apiRequest<{ configured: boolean; updatedAt: string | null }>('/settings/admin-secret', {
     method: 'PUT',
-    body: { newSecret },
+    body: { currentSecret, newSecret },
   });
 }
 

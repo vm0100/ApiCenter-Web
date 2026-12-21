@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "dev:api": "APICENTER_API_MODE=api tsx server.ts",
     "start": "node server.ts",
+    "test": "tsx --test server/apiRouter.test.ts src/app/core/http/client.test.ts src/app/modules/connections/api.test.ts src/app/modules/flows/api.test.ts src/app/modules/scripts/api.test.ts src/app/shared/editor/adapters/scriptExports.test.ts src/app/shared/editor/adapters/flowContextDts.test.ts src/app/shared/editor/core/extraLibSync.test.ts src/app/shared/lib/debugParams.test.ts src/app/shared/lib/flowUtils.test.ts",
     "build": "tsc --noEmit && vite build",
+    "build:wwwroot": "tsc --noEmit && vite build --outDir ../wwwroot --emptyOutDir",
     "lint": "eslint .",
     "preview": "vite preview"
   },

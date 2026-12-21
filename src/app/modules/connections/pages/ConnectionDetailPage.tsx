@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Activity, ChevronLeft, Pencil, Plus, Save } from 'lucide-react';
 import {
   createConnectionAction,
   deleteConnectionAction,
   getConnection,
-  listConnectionActions,
+  invalidateConnectorExtensionCaches,
+  listAvailableConnectionActions,
+  listConnectorDescriptors,
   testConnection,
   updateConnection,
   updateConnectionAction,
@@ -16,6 +18,7 @@ import {
   HttpApiActionSheet,
   type HttpApiActionPayload,
 } from '@/app/modules/connections/components/HttpApiActionSheet';
+import { ConnectorIconBadge } from '@/app/shared/components/ConnectorIconBadge';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent } from '@/app/shared/components/ui/card';
@@ -35,6 +38,8 @@ import { toast } from '@/app/shared/lib/toast';
 import type {
   ConnectionActionDto,
   ConnectionDto,
+  ConnectorActionSummary,
+  ConnectorDescriptor,
   SecretFieldPatch,
 } from '@/app/shared/types/apicenter';
 
@@ -43,9 +48,11 @@ export function ConnectionDetailPage() {
   const navigate = useNavigate();
 
   const [conn, setConn] = useState<ConnectionDto | null>(null);
+  const [descriptors, setDescriptors] = useState<ConnectorDescriptor[]>([]);
   const [draftConfig, setDraftConfig] = useState<Record<string, unknown>>({});
   const [secretPatchMode, setSecretPatchMode] = useState<Record<string, SecretFieldPatch>>({});
   const [actions, setActions] = useState<ConnectionActionDto[]>([]);
+  const [availableActions, setAvailableActions] = useState<ConnectorActionSummary[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'service' | 'actions'>('service');
@@ -63,19 +70,26 @@ export function ConnectionDetailPage() {
       if (!connectionId) return;
       setLoadFailed(false);
       try {
-        const [detail, actList] = await Promise.all([
+        const [detail, descList] = await Promise.all([
           getConnection(connectionId),
-          listConnectionActions(connectionId),
+          listConnectorDescriptors().catch(() => [] as ConnectorDescriptor[]),
         ]);
         if (!isActive()) return;
         setConn(detail);
+        setDescriptors(descList);
         setDraftConfig({ ...(detail.config ?? {}) });
         setBasicForm({
           name: detail.name,
           groupName: detail.groupName,
           description: detail.description ?? '',
         });
-        setActions(actList);
+        setActions(detail.actions ?? []);
+        try {
+          const avail = await listAvailableConnectionActions(detail.code, true);
+          if (isActive()) setAvailableActions(avail);
+        } catch {
+          if (isActive()) setAvailableActions([]);
+        }
       } catch (e) {
         if (!isActive()) return;
         setLoadFailed(true);
@@ -154,6 +168,7 @@ export function ConnectionDetailPage() {
       );
       setEditingService(false);
       setSecretPatchMode({});
+      invalidateConnectorExtensionCaches(conn.code);
       toast.success('服务配置已保存');
       loadDetail();
     } catch (e) {
@@ -169,7 +184,6 @@ export function ConnectionDetailPage() {
     try {
       if (editingActionId) {
         await updateConnectionAction(conn.connectionId, editingActionId, {
-          actionCode: payload.actionCode,
           name: payload.name,
           description: payload.description,
           spec: payload.spec,
@@ -205,6 +219,11 @@ export function ConnectionDetailPage() {
     }
   };
 
+  const descriptor = useMemo(
+    () => (conn ? descriptors.find((d) => d.providerCode === conn.providerType) ?? null : null),
+    [conn, descriptors],
+  );
+
   if (!conn) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-background text-xs text-muted-foreground">
@@ -214,11 +233,15 @@ export function ConnectionDetailPage() {
   }
 
   const visual = getConnectionProviderVisual(conn.providerType);
-  const Icon = visual.Icon;
   const healthy = Boolean(conn.health?.healthy);
   const latencyMs = conn.health?.lastLatencyMs;
-  const secretKeys = conn.kind === 'http' ? ['bearerToken'] : ['password'];
-  const actionCount = actions.length;
+  const secretKeys = descriptor
+    ? descriptor.secretFields.map((f) => f.key)
+    : conn.kind === 'http'
+      ? ['bearerToken']
+      : ['password'];
+  const actionCount = Math.max(availableActions.length, actions.length);
+  const canCreateHttpApi = conn.kind === 'http' && descriptor?.actionDiscoveryMode !== 'Static';
 
   return (
     <div className="flex h-full w-full flex-col bg-background">
@@ -247,14 +270,7 @@ export function ConnectionDetailPage() {
           <CardContent className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-3.5">
-                <div
-                  className={`flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg ${visual.bgClass}`}
-                >
-                  <Icon className="h-4 w-4" />
-                  <span className="mt-0.5 text-[9px] leading-none font-semibold opacity-90">
-                    {visual.shortTag}
-                  </span>
-                </div>
+                <ConnectorIconBadge providerCode={conn.providerType} icon={descriptor?.icon} />
                 <div className="min-w-0">
                   <div className="text-[11px] text-muted-foreground">连接名称</div>
                   <div className="truncate text-base font-semibold text-foreground">{conn.name}</div>
@@ -283,7 +299,7 @@ export function ConnectionDetailPage() {
             <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-border pt-3 text-xs">
               <div className="flex items-center gap-1.5">
                 <span className="text-muted-foreground">连接器类型：</span>
-                <span className="text-foreground">{visual.label}</span>
+                <span className="text-foreground">{descriptor?.displayName ?? visual.label}</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-muted-foreground">连接编码：</span>
@@ -358,7 +374,7 @@ export function ConnectionDetailPage() {
                     </>
                   ))}
 
-                {activeTab === 'actions' && conn.kind === 'http' && (
+                {activeTab === 'actions' && canCreateHttpApi && (
                   <Button
                     type="button"
                     size="sm"
@@ -377,6 +393,7 @@ export function ConnectionDetailPage() {
             <TabsContent value="service" className="flex-1 p-5">
               <ConnectionServiceSection
                 conn={conn}
+                descriptor={descriptor}
                 editing={editingService}
                 draftConfig={draftConfig}
                 onDraftConfigChange={setDraftConfig}
@@ -390,6 +407,7 @@ export function ConnectionDetailPage() {
               <ConnectionActionsSection
                 conn={conn}
                 actions={actions}
+                availableActions={availableActions}
                 onEditAction={(act) => {
                   setEditingAction(act);
                   setApiSheetOpen(true);

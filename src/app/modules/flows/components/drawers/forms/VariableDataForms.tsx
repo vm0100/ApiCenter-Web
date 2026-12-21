@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
-import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeEditor } from '@/app/shared/editor';
 import {
   appendChildSchemaNode,
   dataSchemaToFieldTree,
@@ -21,11 +21,11 @@ import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';
-import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
 import {
   buildAssignableVariableTree,
   collectAssignableVariableOptions,
   getVarDeclareSchema,
+  recoerceConstSpec,
 } from '@/app/shared/lib/flowUtils';
 import { cn } from '@/app/shared/lib/utils';
 import type { FlowNode, VariableTreeNode } from '@/app/shared/types/apicenter';
@@ -310,26 +310,6 @@ export function VarAssignForm({
 
   return (
     <section className="space-y-4">
-      <div className="space-y-1.5">
-        <Label htmlFor={`var-assign-desc-${node.id}`} className="text-[11.5px] text-muted-foreground">
-          描述
-        </Label>
-        <Input
-          id={`var-assign-desc-${node.id}`}
-          size="sm"
-          value={node.description ?? ''}
-          disabled={readOnly}
-          onChange={(e) =>
-            mutate((d) => {
-              if (d.type === 'var_assign') {
-                d.description = e.target.value;
-              }
-            })
-          }
-          placeholder="输入节点说明（将在画布卡片展示）"
-        />
-      </div>
-
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-foreground">
@@ -374,9 +354,14 @@ export function VarAssignForm({
                     tree={assignableTree}
                     disabled={readOnly}
                     onChange={(next) => {
+                      const nextType = assignableOptions.find((opt) => opt.value === next)?.dataType;
                       mutate((d) => {
                         if (d.type === 'var_assign') {
                           d.config.assignments[idx].targetPath = next;
+                          d.config.assignments[idx].value = recoerceConstSpec(
+                            d.config.assignments[idx].value,
+                            nextType,
+                          );
                         }
                       });
                     }}
@@ -391,6 +376,9 @@ export function VarAssignForm({
                       assignableOptions.find((opt) => opt.value === a.targetPath)?.description?.trim() ||
                       a.targetPath ||
                       '变量值'
+                    }
+                    expectedType={
+                      assignableOptions.find((opt) => opt.value === a.targetPath)?.dataType
                     }
                     value={a.value}
                     onChange={(v) =>
@@ -438,26 +426,30 @@ export function ListOpForm({
   mutate,
 }: NodeFormBaseProps<Extract<FlowNode, { type: 'list_op' }>>) {
   return (
-    <section className="space-y-4">
-      <div className="space-y-1.5">
-        <Label className="text-[11.5px] text-muted-foreground">处理方式</Label>
-        <SelectField
-          value={node.config.operation}
-          disabled={readOnly}
-          onValueChange={(next) =>
-            mutate((d) => {
-              if (d.type === 'list_op') {
-                d.config.operation = next as typeof d.config.operation;
-              }
-            })
-          }
-          options={LIST_OP_OPTIONS}
-        />
+    <section className="space-y-3.5">
+      <div className="flex items-center gap-3">
+        <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">处理方式</Label>
+        <div className="min-w-0 flex-1">
+          <SelectField
+            value={node.config.operation}
+            disabled={readOnly}
+            onValueChange={(next) =>
+              mutate((d) => {
+                if (d.type === 'list_op') {
+                  d.config.operation = next as typeof d.config.operation;
+                }
+              })
+            }
+            options={LIST_OP_OPTIONS}
+          />
+        </div>
       </div>
       <ParamMappingEditor
         scriptModules={scriptModules}
         jsPackages={jsPackages}
         label="源数组"
+        layout="horizontal"
+        expectedType="array"
         value={node.config.source}
         onChange={(v) =>
           mutate((d) => {
@@ -467,78 +459,21 @@ export function ListOpForm({
         variables={variables}
       />
       {node.config.operation === 'filter' && (
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">过滤条件</Label>
-          <Input
-            value={node.config.predicateExpr || ''}
-            onChange={(e) =>
-              mutate((d) => {
-                if (d.type === 'list_op') d.config.predicateExpr = e.target.value;
-              })
-            }
-            placeholder="例如：item.amount > 100"
-            className="bg-muted/50 font-mono text-indigo-700 focus-visible:bg-card"
-          />
+        <div className="flex items-center gap-3">
+          <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">过滤条件</Label>
+          <div className="min-w-0 flex-1">
+            <Input
+              value={node.config.predicateExpr || ''}
+              onChange={(e) =>
+                mutate((d) => {
+                  if (d.type === 'list_op') d.config.predicateExpr = e.target.value;
+                })
+              }
+              placeholder="例如：item.amount > 100"
+              className="bg-muted/50 font-mono text-indigo-700 focus-visible:bg-card"
+            />
+          </div>
         </div>
-      )}
-    </section>
-  );
-}
-
-export function JsonTransformForm({
-  node,
-  variables,
-  scriptModules,
-  jsPackages,
-  readOnly,
-  mutate,
-}: NodeFormBaseProps<Extract<FlowNode, { type: 'json_transform' }>>) {
-  return (
-    <section className="space-y-4">
-      <div className="space-y-1.5">
-        <Label className="text-[11.5px] text-muted-foreground">转换方式</Label>
-        <Tabs
-          value={node.config.mode}
-          onValueChange={(mode) => {
-            if (readOnly) return;
-            mutate((d) => {
-              if (d.type === 'json_transform') d.config.mode = mode as typeof d.config.mode;
-            });
-          }}
-        >
-          <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="mapping">结构映射</TabsTrigger>
-            <TabsTrigger value="parse">解析 JSON</TabsTrigger>
-            <TabsTrigger value="stringify">转为字符串</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
-      {node.config.mode === 'mapping' ? (
-        <ParamMappingEditor
-          scriptModules={scriptModules}
-          jsPackages={jsPackages}
-          label="目标结构映射"
-          value={node.config.mapping ?? { sourceType: 'object', properties: {} }}
-          onChange={(v) =>
-            mutate((d) => {
-              if (d.type === 'json_transform') d.config.mapping = v;
-            })
-          }
-          variables={variables}
-        />
-      ) : (
-        <ParamMappingEditor
-          scriptModules={scriptModules}
-          jsPackages={jsPackages}
-          label="输入数据"
-          value={node.config.source ?? { sourceType: 'const', value: '' }}
-          onChange={(v) =>
-            mutate((d) => {
-              if (d.type === 'json_transform') d.config.source = v;
-            })
-          }
-          variables={variables}
-        />
       )}
     </section>
   );

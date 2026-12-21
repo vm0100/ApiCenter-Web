@@ -43,6 +43,7 @@ import { Input } from '@/app/shared/components/ui/input';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';
 import { Separator } from '@/app/shared/components/ui/separator';
+import { flattenFlowGroups } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import { cn } from '@/app/shared/lib/utils';
 import type { FlowGroupDto, FlowSummaryDto } from '@/app/shared/types/apicenter';
@@ -114,7 +115,7 @@ export function FlowListPage() {
     setLoading(true);
     try {
       const [gList, fRes] = await Promise.all([listFlowGroups(), listFlows(flowQuery)]);
-      setGroups(gList);
+      setGroups(flattenFlowGroups(gList));
       setFlows(fRes.items);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -127,7 +128,7 @@ export function FlowListPage() {
     let active = true;
     listFlowGroups()
       .then((gList) => {
-        if (active) setGroups(gList);
+        if (active) setGroups(flattenFlowGroups(gList));
       })
       .catch((e) => {
         if (active) toast.error(e instanceof Error ? e.message : String(e));
@@ -173,9 +174,12 @@ export function FlowListPage() {
   const handleClone = async (flow: FlowSummaryDto) => {
     try {
       const suffix = Date.now().toString().slice(-4);
+      const baseSlug = flow.code.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safePrefix = /^[a-zA-Z]/.test(baseSlug) ? baseSlug : `flow_${baseSlug}`;
+      const newCode = `${safePrefix.slice(0, 52)}_copy_${suffix}`;
       const nextName = `${flow.name}_副本_${suffix}`;
       const cloned = await cloneFlow(flow.flowId, {
-        newCode: nextName,
+        newCode,
         newName: nextName,
         groupId: flow.groupId,
       });

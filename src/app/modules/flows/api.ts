@@ -1,5 +1,6 @@
 import { apiRequest } from '@/app/core/http/client';
 import type {
+  ExecutionDetailDto,
   FlowDefinition,
   FlowDetailDto,
   FlowGroupDto,
@@ -14,7 +15,7 @@ export interface FlowVersionSnapshotDto {
   version: number | null;
   isDraft: boolean;
   changeComment: string | null;
-  publishedAt: string | null;
+  publishedAt: string;
   dsl: FlowDefinition;
 }
 
@@ -70,6 +71,8 @@ export function createFlow(payload: {
   triggerType: 'api' | 'cron';
   groupId?: string;
   description?: string;
+  tags?: string[];
+  layoutMode?: 'vertical';
   draftDsl: FlowDefinition;
 }): Promise<FlowDetailDto> {
   return apiRequest<FlowDetailDto>('/flows', {
@@ -84,7 +87,7 @@ export function updateFlowDraft(
     name: string;
     description?: string;
     tags?: string[];
-    layoutMode?: 'vertical' | 'horizontal';
+    layoutMode?: 'vertical';
     draftDsl: FlowDefinition;
   },
   rowVersion: number,
@@ -125,8 +128,8 @@ export function withdrawFlow(flowId: string): Promise<FlowDetailDto> {
 export function cloneFlow(
   flowId: string,
   payload: { newCode: string; newName: string; groupId?: string },
-): Promise<{ flowId: string }> {
-  return apiRequest<{ flowId: string }>(`/flows/${flowId}/clone`, {
+): Promise<FlowDetailDto> {
+  return apiRequest<FlowDetailDto>(`/flows/${flowId}/clone`, {
     method: 'POST',
     body: payload,
   });
@@ -134,9 +137,9 @@ export function cloneFlow(
 
 export function debugFlow(
   flowId: string,
-  payload: { dsl?: FlowDefinition; input: unknown },
-): Promise<{ executionId: string; traceId: string; status: string }> {
-  return apiRequest<{ executionId: string; traceId: string; status: string }>(
+  payload: { draftDsl?: FlowDefinition; triggerTime?: string; input: unknown },
+): Promise<ExecutionDetailDto> {
+  return apiRequest<ExecutionDetailDto>(
     `/flows/${flowId}/debug`,
     {
       method: 'POST',
@@ -195,8 +198,8 @@ export function previewCronNextRuns(
   });
 }
 
-export function triggerCronJob(flowId: string): Promise<{ executionId?: string }> {
-  return apiRequest<{ executionId?: string }>(`/cron-jobs/${flowId}/trigger`, {
+export function triggerCronJob(flowId: string): Promise<{ executionId: string; traceId: string }> {
+  return apiRequest<{ executionId: string; traceId: string }>(`/cron-jobs/${flowId}/trigger`, {
     method: 'POST',
   });
 }

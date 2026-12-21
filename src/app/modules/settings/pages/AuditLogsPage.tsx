@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Eye, Search } from 'lucide-react';
 import { listAuditLogs } from '@/app/modules/settings/api';
-import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeBlock } from '@/app/shared/editor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import {
@@ -65,7 +65,7 @@ export function AuditLogsPage() {
   }, [entityType, keyword]);
 
   return (
-    <div className="flex h-full w-full flex-col bg-card">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-card">
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
         <h1 className="text-sm font-semibold whitespace-nowrap text-foreground">操作日志</h1>
 
@@ -89,9 +89,8 @@ export function AuditLogsPage() {
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-auto">
-        <Table>
-          <TableHeader className="sticky top-0 z-10 bg-muted/80 backdrop-blur-xs">
+      <Table containerClassName="min-h-0 flex-1 overflow-auto">
+        <TableHeader className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
             <TableRow>
               <TableHead className="px-4 text-muted-foreground">时间</TableHead>
               <TableHead className="px-4 text-muted-foreground">资产类型</TableHead>
@@ -147,7 +146,6 @@ export function AuditLogsPage() {
             )}
           </TableBody>
         </Table>
-      </div>
 
       <Dialog open={snapshotModal !== null} onOpenChange={(open) => !open && setSnapshotModal(null)}>
         <DialogContent className="h-[75vh] sm:max-w-3xl">

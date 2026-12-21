@@ -7,12 +7,6 @@ import { Input } from '@/app/shared/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/app/shared/components/ui/popover';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { cn } from '@/app/shared/lib/utils';
-import type { EditorCompletionContext } from './monacoConfig';
-import {
-  extractScriptExports,
-  type ScriptCompletionModule,
-  type ScriptCompletionPackage,
-} from './scriptExports';
 import type {
   JsPackageDto,
   ScriptImportRef,
@@ -77,42 +71,6 @@ function buildScriptImportCatalog(
     }));
 
   return [...mods, ...pkgs];
-}
-
-export function buildScriptCompletionContext(
-  imports: ScriptImportRef[],
-  scriptModules: ScriptModuleDto[],
-  jsPackages: JsPackageDto[],
-): EditorCompletionContext {
-  const modMap = new Map(scriptModules.map((m) => [m.moduleCode, m]));
-  const pkgMap = new Map(jsPackages.map((p) => [p.packageName, p]));
-  const jsModules: ScriptCompletionModule[] = [];
-  const activePackages: ScriptCompletionPackage[] = [];
-
-  for (const ref of imports) {
-    if (ref.type === 'script_module') {
-      const m = modMap.get(ref.moduleCode);
-      jsModules.push({
-        code: ref.moduleCode,
-        name: m?.name,
-        description: m?.description ?? undefined,
-        exports: extractScriptExports(m?.code, m?.dtsContent),
-      });
-    } else {
-      const p = pkgMap.get(ref.packageName);
-      activePackages.push({
-        alias: ref.alias || p?.defaultAlias || ref.packageName,
-        packageName: ref.packageName,
-        description: p?.description ?? undefined,
-        exports: extractScriptExports(p?.bundleCode, p?.dtsContent),
-      });
-    }
-  }
-
-  return {
-    jsModules,
-    jsPackages: activePackages,
-  };
 }
 
 function buildScriptInsertSnippet(

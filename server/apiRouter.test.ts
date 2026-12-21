@@ -48,7 +48,7 @@ describe('ApiCenter mock API endpoints', () => {
       '/node-descriptors',
     );
     assert.equal(all.status, 200);
-    assert.equal(all.body.length, 18);
+    assert.equal(all.body.length, 14);
 
     const byCat = await jsonFetch<Array<{ type: string; category: string }>>(
       baseUrl,
@@ -60,10 +60,10 @@ describe('ApiCenter mock API endpoints', () => {
 
     const byKw = await jsonFetch<Array<{ type: string }>>(
       baseUrl,
-      '/node-descriptors?keyword=cache',
+      '/node-descriptors?keyword=connector',
     );
     assert.equal(byKw.status, 200);
-    assert.ok(byKw.body.some((i) => i.type === 'cache_op'));
+    assert.ok(byKw.body.some((i) => i.type === 'connector_invoke'));
   });
 
   it('filters connections server-side and paginates results', async () => {
@@ -216,20 +216,39 @@ describe('ApiCenter mock API endpoints', () => {
     assert.equal(started.body.hasDraftVersion, true);
     const originalDescription = started.body.description;
 
-    const updated = await jsonFetch<{ flow: { description: string; hasDraftVersion: boolean } }>(
+    const updated = await jsonFetch<{ flow: { code: string; description: string; hasDraftVersion: boolean } }>(
       baseUrl,
       '/flows/flow_order_summary',
       {
         method: 'PUT',
-        headers: { 'If-Match': String(started.body.rowVersion) },
+        headers: { 'If-Match': `"v${started.body.rowVersion}"` },
         body: JSON.stringify({
+          name: started.body.draftDsl.name,
           draftDsl: { ...started.body.draftDsl, description: '临时修改测试' },
           description: '临时修改测试',
+          tags: [],
+          layoutMode: 'vertical',
         }),
       },
     );
     assert.equal(updated.status, 200);
     assert.equal(updated.body.flow.description, '临时修改测试');
+    assert.equal(updated.body.flow.code, 'get_user_order_summary');
+
+    const conflict = await jsonFetch<{ code: string }>(
+      baseUrl,
+      '/flows/flow_order_summary',
+      {
+        method: 'PUT',
+        headers: { 'If-Match': '"v1"' },
+        body: JSON.stringify({
+          name: started.body.draftDsl.name,
+          draftDsl: started.body.draftDsl,
+        }),
+      },
+    );
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, 'COMMON_CONCURRENCY_CONFLICT');
 
     const discarded = await jsonFetch<{ hasDraftVersion: boolean; description: string }>(
       baseUrl,
@@ -241,8 +260,10 @@ describe('ApiCenter mock API endpoints', () => {
     assert.equal(discarded.body.description, originalDescription);
   });
 
-  it('uses 创建变量/设置变量 labels and resolves declared deps inside script test sandbox', async () => {
-    const descriptors = await jsonFetch<Array<{ type: string; label: string }>>(
+  it('uses 创建变量/设置变量 labels, defaultConfig, and resolves declared deps inside script test sandbox', async () => {
+    const descriptors = await jsonFetch<
+      Array<{ type: string; label: string; defaultConfig?: Record<string, unknown> }>
+    >(
       baseUrl,
       '/node-descriptors?category=data',
     );
@@ -251,6 +272,20 @@ describe('ApiCenter mock API endpoints', () => {
     const assignDesc = descriptors.body.find((d) => d.type === 'var_assign');
     assert.equal(declareDesc?.label, '创建变量');
     assert.equal(assignDesc?.label, '设置变量');
+    assert.deepEqual(declareDesc?.defaultConfig, {
+      schema: { type: 'object', properties: {} },
+    });
+
+    const invalidClone = await jsonFetch<{ code: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/clone',
+      {
+        method: 'POST',
+        body: JSON.stringify({ newCode: '中文非法编码', newName: '测试副本' }),
+      },
+    );
+    assert.equal(invalidClone.status, 400);
+    assert.equal(invalidClone.body.code, 'COMMON_VALIDATION_FAILED');
 
     const missingDep = await jsonFetch<{ code: string }>(
       baseUrl,
@@ -269,7 +304,7 @@ describe('ApiCenter mock API endpoints', () => {
     assert.equal(missingDep.status, 400);
     assert.equal(missingDep.body.code, 'SCRIPT_EXECUTION_ERROR');
 
-    const withDep = await jsonFetch<{ ok: boolean; result: { masked: string; formatted: string } }>(
+    const withDep = await jsonFetch<{ succeeded: boolean; output: { masked: string; formatted: string } }>(
       baseUrl,
       '/script-modules/mod_order_formatter/test',
       {
@@ -287,9 +322,9 @@ describe('ApiCenter mock API endpoints', () => {
       },
     );
     assert.equal(withDep.status, 200);
-    assert.equal(withDep.body.ok, true);
-    assert.equal(withDep.body.result.masked, '138****8000');
-    assert.equal(withDep.body.result.formatted, '2026-01-01T00:00:00.000Z');
+    assert.equal(withDep.body.succeeded, true);
+    assert.equal(withDep.body.output.masked, '138****8000');
+    assert.equal(withDep.body.output.formatted, '2026-01-01T00:00:00.000Z');
   });
 
   it('executes flow debug run with trigger path/query/header/body params and persists execution trace', async () => {
@@ -299,6 +334,7 @@ describe('ApiCenter mock API endpoints', () => {
       {
         method: 'POST',
         body: JSON.stringify({
+          triggerTime: '2026-01-01T00:00:00.000Z',
           input: {
             path: { userId: 'U90001' },
             query: { limit: 10 },
@@ -371,11 +407,24 @@ describe('ApiCenter mock API endpoints', () => {
     const apiTpl = await jsonFetch<{
       triggerType: string;
       trigger: { config: Record<string, unknown> };
-      response: { type: string } | null;
+      response: {
+        type: string;
+        config: {
+          body: {
+            sourceType: string;
+            properties: Record<string, { sourceType: string; path?: string; value?: unknown }>;
+          };
+        };
+      } | null;
     }>(baseUrl, '/flows/template?triggerType=api');
     assert.equal(apiTpl.status, 200);
     assert.equal(apiTpl.body.triggerType, 'api');
     assert.equal(apiTpl.body.response?.type, 'api_response');
+    assert.equal(apiTpl.body.response?.config.body.sourceType, 'object');
+    assert.equal(apiTpl.body.response?.config.body.properties.code?.value, 0);
+    assert.equal(apiTpl.body.response?.config.body.properties.message?.value, 'ok');
+    assert.equal(apiTpl.body.response?.config.body.properties.data?.sourceType, 'select');
+    assert.equal(apiTpl.body.response?.config.body.properties.traceId?.path, 'request.traceId');
 
     const cronTpl = await jsonFetch<{ triggerType: string; trigger: { type: string }; response: unknown }>(
       baseUrl,

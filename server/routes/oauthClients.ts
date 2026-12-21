@@ -106,9 +106,13 @@ export function createOAuthClientsRouter(store: ApiCenterStore): Router {
       sendApiError(res, 404, 'OAUTH_CLIENT_NOT_FOUND', '客户端不存在');
       return;
     }
-    const expectedVersion = parseIfMatch(req.header('If-Match'));
-    if (expectedVersion !== null && expectedVersion !== entry.dto.rowVersion) {
-      sendApiError(res, 412, 'CONCURRENCY_CONFLICT', '客户端状态已变化，请刷新重试');
+    const ifMatch = parseIfMatch(req.header('If-Match'));
+    if (ifMatch.present && !ifMatch.valid) {
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '请求头 If-Match 格式非法');
+      return;
+    }
+    if (ifMatch.rowVersion !== null && ifMatch.rowVersion !== entry.dto.rowVersion) {
+      sendApiError(res, 409, 'COMMON_CONCURRENCY_CONFLICT', '客户端状态已变化，请刷新重试');
       return;
     }
     const before = structuredClone(entry.dto);

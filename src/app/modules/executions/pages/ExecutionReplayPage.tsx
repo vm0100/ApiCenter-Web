@@ -43,7 +43,7 @@ export function ExecutionReplayPage() {
           setSelectedNodeId(failure.nodeId);
           setActiveIterations(failure.iterations);
         } else {
-          setSelectedNodeId(d.flowDsl.trigger.id);
+          setSelectedNodeId(d.flowDsl?.trigger?.name ?? null);
           setActiveIterations({});
         }
       })
@@ -71,12 +71,14 @@ export function ExecutionReplayPage() {
   }
 
   const handleConfirmRetry = async (payload: FlowDebugPayload) => {
-    if (!detail) return;
+    if (!detail || !detail.flowDsl) return;
     setRetrying(true);
     try {
+      const { scheduledTime, ...debugInput } = payload;
       const res = await debugFlow(detail.flowId, {
-        dsl: detail.flowDsl,
-        input: payload,
+        draftDsl: detail.flowDsl,
+        ...(scheduledTime ? { triggerTime: scheduledTime } : {}),
+        input: debugInput,
       });
       setRetryOpen(false);
       navigate(`/executions/${res.executionId}`);
@@ -132,22 +134,24 @@ export function ExecutionReplayPage() {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="min-w-0 flex-1 overflow-hidden">
-          <FlowCanvas
-            dsl={detail.flowDsl}
-            selectedNodeId={selectedNodeId}
-            zoom={1}
-            readOnly
-            projectedStates={projected}
-            replayNodes={detail.nodes}
-            activeIterations={activeIterations}
-            onSelectNode={(nodeId) => {
-              setSelectedNodeId(nodeId);
-              setSelectedAttemptIdx(0);
-            }}
-            onChangeLoopIteration={(loopNodeId, iter) =>
-              setActiveIterations((prev) => ({ ...prev, [loopNodeId]: iter }))
-            }
-          />
+          {detail.flowDsl ? (
+            <FlowCanvas
+              dsl={detail.flowDsl}
+              selectedNodeId={selectedNodeId}
+              zoom={1}
+              readOnly
+              projectedStates={projected}
+              replayNodes={detail.nodes}
+              activeIterations={activeIterations}
+              onSelectNode={(nodeId) => {
+                setSelectedNodeId(nodeId);
+                setSelectedAttemptIdx(0);
+              }}
+              onChangeLoopIteration={(loopNodeId, iter) =>
+                setActiveIterations((prev) => ({ ...prev, [loopNodeId]: iter }))
+              }
+            />
+          ) : null}
         </div>
 
         <ReplayNodeInspector
@@ -177,15 +181,17 @@ export function ExecutionReplayPage() {
         title={`瀑布执行时间轴 (${detail.nodes.length} 条记录)`}
       />
 
-      <FlowDebugDialog
-        open={retryOpen}
-        onOpenChange={setRetryOpen}
-        trigger={detail.flowDsl.trigger}
-        initialEntryInput={detail.entryInput}
-        mode="retry"
-        running={retrying}
-        onConfirm={handleConfirmRetry}
-      />
+      {detail.flowDsl && (
+        <FlowDebugDialog
+          open={retryOpen}
+          onOpenChange={setRetryOpen}
+          trigger={detail.flowDsl.trigger}
+          initialEntryInput={detail.entryInput}
+          mode="retry"
+          running={retrying}
+          onConfirm={handleConfirmRetry}
+        />
+      )}
     </div>
   );
 }

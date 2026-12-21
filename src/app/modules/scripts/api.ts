@@ -2,8 +2,11 @@ import { apiRequest } from '@/app/core/http/client';
 import type {
   JsPackageDto,
   ScriptGroupDto,
+  ScriptImportRef,
   ScriptModuleDep,
   ScriptModuleDto,
+  ScriptTestResponseDto,
+  ScriptTypingsResponseDto,
 } from '@/app/shared/types/apicenter';
 
 export function listScriptGroups(): Promise<ScriptGroupDto[]> {
@@ -78,14 +81,11 @@ export function testScriptModule(
     codeOverride?: string;
     depsOverride?: ScriptModuleDep[];
   },
-): Promise<{ ok: boolean; exportName: string; durationMs: number; result: unknown }> {
-  return apiRequest<{ ok: boolean; exportName: string; durationMs: number; result: unknown }>(
-    `/script-modules/${moduleId}/test`,
-    {
-      method: 'POST',
-      body: payload,
-    },
-  );
+): Promise<ScriptTestResponseDto> {
+  return apiRequest<ScriptTestResponseDto>(`/script-modules/${moduleId}/test`, {
+    method: 'POST',
+    body: payload,
+  });
 }
 
 export function listJsPackages(params?: {
@@ -137,4 +137,25 @@ export function setJsPackageEnabled(packageId: string, enabled: boolean): Promis
 
 export function deleteJsPackage(packageId: string): Promise<void> {
   return apiRequest<void>(`/js-packages/${packageId}`, { method: 'DELETE' });
+}
+
+export function fetchScriptTypings(payload: {
+  mode: 'expression' | 'script_module';
+  imports: ScriptImportRef[];
+}): Promise<ScriptTypingsResponseDto> {
+  return apiRequest<ScriptTypingsResponseDto>('/scripts/typings', {
+    method: 'POST',
+    body: {
+      mode: payload.mode,
+      imports: payload.imports.map((item) =>
+        item.type === 'script_module'
+          ? { type: 'script_module', moduleCode: item.moduleCode }
+          : {
+              type: 'js_package',
+              packageName: item.packageName,
+              ...(item.alias ? { alias: item.alias } : {}),
+            },
+      ),
+    },
+  });
 }

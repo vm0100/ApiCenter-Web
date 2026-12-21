@@ -1,11 +1,10 @@
-import { useMemo, useState } from 'react';
-import { Check, Trash2, X } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { AlertCircle, AlertTriangle, Trash2, X } from 'lucide-react';
 import { previewCronNextRuns } from '../../api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
-import { useClipboard } from '@/app/shared/composables/useClipboard';
 import { ANCHORED_TYPES, collectAvailableVariables } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import type {
@@ -16,6 +15,7 @@ import type {
   JsPackageDto,
   NodeDescriptorDto,
   ScriptModuleDto,
+  ValidationDiagnostic,
 } from '@/app/shared/types/apicenter';
 import { getNodeVisual } from '../canvas/nodeVisuals';
 import {
@@ -25,17 +25,13 @@ import {
   ParallelForm,
   ThrowErrorForm,
   TryCatchForm,
-  WhileForm,
 } from './forms/ControlFlowForms';
 import {
-  CacheOpForm,
   ConnectorInvokeForm,
   DbTransactionForm,
-  HttpRequestForm,
 } from './forms/IntegrationNodeForms';
 import { ApiResponseForm, ApiTriggerForm, CronTriggerForm } from './forms/TriggerResponseForms';
 import {
-  JsonTransformForm,
   ListOpForm,
   VarAssignForm,
   VarDeclareForm,
@@ -44,6 +40,8 @@ import {
 interface NodeConfigDrawerProps {
   dsl: FlowDefinition;
   node: FlowNode;
+  nodePath?: string | null;
+  diagnostics?: ValidationDiagnostic[];
   nodeDescriptors: NodeDescriptorDto[];
   globalVariables: GlobalVariableDto[];
   connections: ConnectionDto[];
@@ -52,6 +50,7 @@ interface NodeConfigDrawerProps {
   onUpdateNode: (nodeId: string, updater: (draft: FlowNode) => void) => void;
   onDeleteTrigger?: () => void;
   onDeleteNode?: (nodeId: string) => void;
+  onFieldBlur?: () => void;
   onClose?: () => void;
   readOnly?: boolean;
   autoFocusName?: boolean;
@@ -60,6 +59,8 @@ interface NodeConfigDrawerProps {
 export function NodeConfigDrawer({
   dsl,
   node,
+  nodePath,
+  diagnostics = [],
   nodeDescriptors,
   globalVariables,
   connections,
@@ -68,20 +69,19 @@ export function NodeConfigDrawer({
   onUpdateNode,
   onDeleteTrigger,
   onDeleteNode,
+  onFieldBlur,
   onClose,
   readOnly = false,
   autoFocusName = false,
 }: NodeConfigDrawerProps) {
-  const nodeIdentity = `${node.id}:${node.type}`;
+  const effectiveNodePath = nodePath ?? node.name;
+  const nodeIdentity = `${effectiveNodePath}:${node.type}`;
   const [cronPreviewState, setCronPreviewState] = useState<{
     key: string;
     runs: string[];
   } | null>(null);
-  const [editingIdKey, setEditingIdKey] = useState<string | null>(null);
-  const { copied: copiedId, copy: copyNodeId } = useClipboard(1200);
 
   const cronPreview = cronPreviewState?.key === nodeIdentity ? cronPreviewState.runs : [];
-  const editingId = editingIdKey === nodeIdentity;
 
   const nodeTypeLabel = useMemo(
     () => nodeDescriptors.find((d) => d.type === node.type)?.label ?? node.type,
@@ -89,17 +89,20 @@ export function NodeConfigDrawer({
   );
 
   const variables = useMemo(
-    () => collectAvailableVariables(dsl, node.id, globalVariables),
-    [dsl, node.id, globalVariables],
+    () => collectAvailableVariables(dsl, effectiveNodePath, globalVariables),
+    [dsl, effectiveNodePath, globalVariables],
   );
 
   const isAnchored = ANCHORED_TYPES.has(node.type);
   const { Icon, bg } = getNodeVisual(node.type);
 
-  const mutate = (fn: (draft: FlowNode) => void) => {
-    if (readOnly) return;
-    onUpdateNode(node.id, fn);
-  };
+  const mutate = useCallback(
+    (fn: (draft: FlowNode) => void) => {
+      if (readOnly) return;
+      onUpdateNode(effectiveNodePath, fn);
+    },
+    [readOnly, onUpdateNode, effectiveNodePath],
+  );
 
   const previewCron = async (expr: string) => {
     const timeZone = node.type === 'cron_trigger' ? node.config.timeZone : 'Asia/Shanghai';
@@ -146,6 +149,7 @@ export function NodeConfigDrawer({
                     d.name = e.target.value;
                   })
                 }
+                onBlur={() => onFieldBlur?.()}
                 placeholder={
                   node.type === 'api_trigger' || node.type === 'cron_trigger'
                     ? '输入编排名称'
@@ -157,40 +161,6 @@ export function NodeConfigDrawer({
 
             <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
               <span className="font-medium">{nodeTypeLabel}</span>
-              <span aria-hidden="true">·</span>
-              {!readOnly && !isAnchored && editingId ? (
-                <Input
-                  size="sm"
-                  value={node.id}
-                  autoFocus
-                  onBlur={() => setEditingIdKey(null)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === 'Escape') setEditingIdKey(null);
-                  }}
-                  onChange={(e) =>
-                    mutate((d) => {
-                      d.id = e.target.value;
-                    })
-                  }
-                  className="h-5 w-40 px-1.5 font-mono text-[11px]"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!readOnly && !isAnchored) {
-                      setEditingIdKey(nodeIdentity);
-                    } else {
-                      copyNodeId(node.id);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded px-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                  title={!readOnly && !isAnchored ? '点击修改节点标识' : '点击复制节点标识'}
-                >
-                  <span>{node.id}</span>
-                  {copiedId && <Check className="h-3 w-3 text-emerald-600" />}
-                </button>
-              )}
               {readOnly && <Badge variant="secondary">只读</Badge>}
             </div>
           </div>
@@ -225,7 +195,7 @@ export function NodeConfigDrawer({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => onDeleteNode(node.id)}
+                onClick={() => onDeleteNode(effectiveNodePath)}
                 className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 title="删除此节点"
               >
@@ -250,34 +220,74 @@ export function NodeConfigDrawer({
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="px-4 py-4 text-xs">
-          <fieldset disabled={readOnly} className="min-w-0 space-y-5 disabled:opacity-95">
+          <fieldset
+            disabled={readOnly}
+            onBlurCapture={(e) => {
+              if (
+                !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+              ) {
+                return;
+              }
+              if (
+                e.relatedTarget instanceof Element &&
+                e.relatedTarget.closest('[role="dialog"], [role="listbox"]')
+              ) {
+                return;
+              }
+              onFieldBlur?.();
+            }}
+            className="min-w-0 space-y-5 disabled:opacity-95"
+          >
             {node.type === 'api_trigger' && (
-              <ApiTriggerForm key={`${node.id}:${readOnly}`} {...commonProps} node={node} />
+              <ApiTriggerForm key={`${node.type}:${readOnly}`} {...commonProps} node={node} />
             )}
             {node.type === 'cron_trigger' && (
               <CronTriggerForm {...commonProps} node={node} cronPreview={cronPreview} />
             )}
             {node.type === 'api_response' && <ApiResponseForm {...commonProps} node={node} />}
             {node.type === 'connector_invoke' && <ConnectorInvokeForm {...commonProps} node={node} />}
-            {node.type === 'http_request' && <HttpRequestForm {...commonProps} node={node} />}
             {node.type === 'db_transaction' && <DbTransactionForm {...commonProps} node={node} />}
-            {node.type === 'cache_op' && <CacheOpForm {...commonProps} node={node} />}
             {node.type === 'var_declare' && (
-              <VarDeclareForm key={`${node.id}:${readOnly}`} {...commonProps} node={node} />
+              <VarDeclareForm key={`${node.type}:${readOnly}`} {...commonProps} node={node} />
             )}
             {node.type === 'var_assign' && <VarAssignForm {...commonProps} node={node} />}
             {node.type === 'list_op' && <ListOpForm {...commonProps} node={node} />}
-            {node.type === 'json_transform' && <JsonTransformForm {...commonProps} node={node} />}
             {node.type === 'condition' && <ConditionForm {...commonProps} node={node} />}
             {node.type === 'foreach' && <ForeachForm {...commonProps} node={node} />}
-            {node.type === 'while' && <WhileForm {...commonProps} node={node} />}
             {node.type === 'parallel' && <ParallelForm {...commonProps} node={node} />}
-            {node.type === 'try_catch' && <TryCatchForm {...commonProps} node={node} />}
+            {node.type === 'try_catch' && <TryCatchForm />}
             {node.type === 'throw_error' && <ThrowErrorForm {...commonProps} node={node} />}
             {node.type === 'early_return' && <EarlyReturnForm {...commonProps} node={node} />}
           </fieldset>
         </div>
       </ScrollArea>
+
+      {diagnostics.length > 0 && (() => {
+        const hasError = diagnostics.some((d) => d.severity === 'error');
+        return (
+          <div
+            className={`max-h-36 shrink-0 overflow-y-auto border-t px-4 py-2.5 text-[11.5px] leading-relaxed ${
+              hasError
+                ? 'border-rose-200 bg-rose-50/90 text-rose-800'
+                : 'border-amber-200 bg-amber-50/90 text-amber-800'
+            }`}
+          >
+            <div className="mb-1 flex items-center gap-1.5 font-semibold">
+              {hasError ? (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+              )}
+              <span>节点校验{hasError ? '存在错误' : '提示'} ({diagnostics.length})</span>
+            </div>
+            <ul className="list-disc space-y-0.5 pl-4">
+              {diagnostics.map((d, idx) => (
+                <li key={`${d.code}:${d.fieldPath ?? ''}:${idx}`}>{d.message}</li>
+              ))}
+            </ul>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -175,6 +175,23 @@
   display: none !important;
 }
 
+.apicenter-monaco-overflow-root {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible !important;
+  pointer-events: none;
+  background: transparent !important;
+  z-index: 100;
+}
+
+.apicenter-monaco-overflow-root > .overflowingContentWidgets > *,
+.apicenter-monaco-overflow-root > .overflowingOverlayWidgets > * {
+  pointer-events: auto;
+}
+
 .apicenter-codeblock-numbered {
   background-color: #ffffff;
   background-image: linear-gradient(

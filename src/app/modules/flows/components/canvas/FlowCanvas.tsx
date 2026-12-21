@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -25,7 +25,9 @@ import type {
 import {
   ANCHORED_TYPES,
   canDropNode,
+  combineNodePath,
   extractLoopIterationCounts,
+  getBranchPathSegment,
   summarizeNodeSubtitle,
 } from '@/app/shared/lib/flowUtils';
 import { getNodeVisual } from './nodeVisuals';
@@ -45,6 +47,7 @@ interface FlowCanvasProps {
   onSelectNode: (nodeId: string) => void;
   onActivateInsertTarget?: (target: DropTarget | null) => void;
   onInsertNode?: (target: DropTarget, nodeType: FlowNodeType) => void;
+  onInsertConnection?: (target: DropTarget, connectionCode: string) => void;
   onMoveNode?: (nodeId: string, target: DropTarget) => void;
   onDeleteNode?: (nodeId: string) => void;
   onDuplicateNode?: (nodeId: string) => void;
@@ -56,6 +59,16 @@ interface FlowCanvasProps {
 function targetKey(t: DropTarget) {
   return `${t.parentNodeId}::${t.slot}::${t.index}`;
 }
+
+interface NodeDropContext {
+  beforeTarget?: DropTarget;
+  afterTarget?: DropTarget;
+  insideTarget?: DropTarget;
+}
+
+const NO_OP_REASON = '目标位置未变化';
+const AUTO_SCROLL_EDGE_PX = 64;
+const AUTO_SCROLL_MAX_STEP_PX = 18;
 
 export function FlowCanvas({
   dsl,
@@ -72,6 +85,7 @@ export function FlowCanvas({
   onSelectNode,
   onActivateInsertTarget,
   onInsertNode,
+  onInsertConnection,
   onMoveNode,
   onDeleteNode,
   onDuplicateNode,
@@ -85,6 +99,52 @@ export function FlowCanvas({
   const panStartRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null);
 
   const activeKey = activeInsertTarget ? targetKey(activeInsertTarget) : null;
+
+  const resetDragState = () => {
+    setHoveredKey(null);
+    onSetDraggingSource?.(null);
+  };
+
+  useEffect(() => {
+    if (!draggingSource) return;
+    const handleWindowDragEnd = () => {
+      setHoveredKey(null);
+      onSetDraggingSource?.(null);
+    };
+    window.addEventListener('dragend', handleWindowDragEnd);
+    window.addEventListener('drop', handleWindowDragEnd);
+    return () => {
+      window.removeEventListener('dragend', handleWindowDragEnd);
+      window.removeEventListener('drop', handleWindowDragEnd);
+    };
+  }, [draggingSource, onSetDraggingSource]);
+
+  const resolveDropEffect = (allowed: boolean): DataTransfer['dropEffect'] => {
+    if (!allowed) return 'none';
+    return draggingSource?.kind === 'canvas' ? 'move' : 'copy';
+  };
+
+  const handleCanvasDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!draggingSource || !scrollContainerRef.current) return;
+    const container = scrollContainerRef.current;
+    const rect = container.getBoundingClientRect();
+
+    if (e.clientY - rect.top < AUTO_SCROLL_EDGE_PX) {
+      const ratio = (AUTO_SCROLL_EDGE_PX - (e.clientY - rect.top)) / AUTO_SCROLL_EDGE_PX;
+      container.scrollTop -= Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
+    } else if (rect.bottom - e.clientY < AUTO_SCROLL_EDGE_PX) {
+      const ratio = (AUTO_SCROLL_EDGE_PX - (rect.bottom - e.clientY)) / AUTO_SCROLL_EDGE_PX;
+      container.scrollTop += Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
+    }
+
+    if (e.clientX - rect.left < AUTO_SCROLL_EDGE_PX) {
+      const ratio = (AUTO_SCROLL_EDGE_PX - (e.clientX - rect.left)) / AUTO_SCROLL_EDGE_PX;
+      container.scrollLeft -= Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
+    } else if (rect.right - e.clientX < AUTO_SCROLL_EDGE_PX) {
+      const ratio = (AUTO_SCROLL_EDGE_PX - (rect.right - e.clientX)) / AUTO_SCROLL_EDGE_PX;
+      container.scrollLeft += Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
+    }
+  };
 
   const handleMouseDown = (e: MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -120,10 +180,16 @@ export function FlowCanvas({
     setHoveredKey(null);
     if (readOnly) return;
 
+    const connectionCode = e.dataTransfer.getData('application/apicenter-connection');
     const paletteType = e.dataTransfer.getData('application/apicenter-palette') as FlowNodeType | '';
     const canvasNodeId = e.dataTransfer.getData('application/apicenter-node');
 
-    if (paletteType && onInsertNode) {
+    if (connectionCode && onInsertConnection) {
+      const check = canDropNode(dsl, { kind: 'palette', nodeType: 'connector_invoke' }, target);
+      if (check.allowed) {
+        onInsertConnection(target, connectionCode);
+      }
+    } else if (paletteType && onInsertNode) {
       const check = canDropNode(dsl, { kind: 'palette', nodeType: paletteType }, target);
       if (check.allowed) {
         onInsertNode(target, paletteType);
@@ -134,15 +200,32 @@ export function FlowCanvas({
         onMoveNode(canvasNodeId, target);
       }
     }
-    onSetDraggingSource?.(null);
+    resetDragState();
   };
 
-  const renderDropConnector = (target: DropTarget, compact = false) => {
+  const handleCardDragOver = (e: DragEvent<HTMLDivElement>, resolvedTarget: DropTarget | null) => {
+    if (readOnly || !draggingSource || !resolvedTarget) return;
+    e.preventDefault();
+    e.stopPropagation();
+    handleCanvasDragOver(e);
+    const validation = canDropNode(dsl, draggingSource, resolvedTarget);
+    e.dataTransfer.dropEffect = resolveDropEffect(validation.allowed);
+    const key = targetKey(resolvedTarget);
+    if (hoveredKey !== key) setHoveredKey(key);
+  };
+
+  const handleCardDrop = (e: DragEvent<HTMLDivElement>, resolvedTarget: DropTarget | null) => {
+    if (readOnly || !draggingSource || !resolvedTarget) return;
+    handleDropOnZone(e, resolvedTarget);
+  };
+
+  const renderDropConnector = (target: DropTarget, compact = false, isEmptySlot = false) => {
     const key = targetKey(target);
     const isHovered = hoveredKey === key;
     const isActive = activeKey === key;
-    const validation =
-      draggingSource && isHovered ? canDropNode(dsl, draggingSource, target) : { allowed: true };
+    const validation = draggingSource ? canDropNode(dsl, draggingSource, target) : { allowed: true };
+    const isNoOp = !validation.allowed && validation.reason === NO_OP_REASON;
+    const dropHintText = draggingSource?.kind === 'canvas' ? '松开以移至此处' : '松开以插入此处';
 
     if (readOnly) {
       return (
@@ -159,41 +242,56 @@ export function FlowCanvas({
         onDragOver={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          handleCanvasDragOver(e);
+          e.dataTransfer.dropEffect = resolveDropEffect(validation.allowed);
           if (hoveredKey !== key) setHoveredKey(key);
         }}
         onDragLeave={(e) => {
           e.stopPropagation();
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
           if (hoveredKey === key) setHoveredKey(null);
         }}
         onDrop={(e) => handleDropOnZone(e, target)}
         className={`relative flex items-center justify-center transition-all ${
           isActive
             ? 'my-1.5 min-h-14 w-64'
-            : compact
-              ? 'my-0.5 min-h-7 w-full'
-              : 'min-h-10 w-64'
+            : isEmptySlot && draggingSource && validation.allowed
+              ? 'my-1 min-h-14 w-full'
+              : compact
+                ? 'my-0.5 min-h-7 w-full'
+                : 'min-h-10 w-64'
         }`}
       >
         <div
           className={`pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 ${
-            isHovered && draggingSource ? 'bg-primary/60' : 'bg-border'
+            isHovered && draggingSource && validation.allowed ? 'bg-primary/60' : 'bg-border'
           }`}
         />
 
-        {isHovered && draggingSource ? (
-          <div
-            className={`relative z-20 rounded-lg border px-3 py-1.5 text-[11px] font-medium shadow-xs ${
-              validation.allowed
-                ? 'border-primary/50 bg-card text-primary'
-                : 'border-destructive/50 bg-card text-destructive'
-            }`}
-          >
-            {validation.allowed ? '松开以插入此处' : validation.reason}
+        {isHovered && draggingSource && !isNoOp ? (
+          validation.allowed ? (
+            <div className="relative z-20 flex w-full items-center justify-center">
+              <div className="pointer-events-none absolute inset-x-2 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-primary">
+                <span className="absolute -left-1 -top-[3px] h-2 w-2 rounded-full bg-primary" />
+                <span className="absolute -right-1 -top-[3px] h-2 w-2 rounded-full bg-primary" />
+              </div>
+              <div className="relative rounded-lg border border-primary/60 bg-card px-3 py-1 text-[11px] font-medium text-primary shadow-xs">
+                {dropHintText}
+              </div>
+            </div>
+          ) : (
+            <div className="relative z-20 rounded-lg border border-destructive/50 bg-card px-3 py-1.5 text-[11px] font-medium text-destructive shadow-xs">
+              {validation.reason}
+            </div>
+          )
+        ) : isEmptySlot && draggingSource && validation.allowed ? (
+          <div className="relative z-10 flex w-full items-center justify-center rounded-lg border border-dashed border-primary/50 bg-primary/5 px-3 py-2.5 text-[11px] font-medium text-primary/80">
+            拖到此处放入
           </div>
         ) : isActive ? (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative z-20 flex w-60 items-center justify-between gap-2 rounded-xl border border-dashed border-primary/45 bg-card px-3 py-2 text-xs text-foreground shadow-sm"
+            className="relative z-20 flex w-56 items-center justify-between gap-2 rounded-xl border border-dashed border-primary/45 bg-card px-3 py-2 text-xs text-foreground shadow-sm"
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -216,6 +314,10 @@ export function FlowCanvas({
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
+        ) : draggingSource && validation.allowed ? (
+          <div className="relative z-10 flex w-44 items-center justify-center rounded-md border border-dashed border-primary/40 bg-primary/5 py-1 text-[10px] font-medium text-primary/80">
+            可移至此处
+          </div>
         ) : (
           <button
             type="button"
@@ -223,11 +325,7 @@ export function FlowCanvas({
               e.stopPropagation();
               onActivateInsertTarget?.(target);
             }}
-            className={`relative z-10 flex h-5 w-5 items-center justify-center rounded-full border transition-all ${
-              draggingSource
-                ? 'scale-110 border-primary bg-primary/10 text-primary'
-                : 'border-border bg-card text-muted-foreground hover:scale-110 hover:border-primary hover:bg-primary hover:text-primary-foreground'
-            }`}
+            className="relative z-10 flex h-5 w-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-all hover:scale-110 hover:border-primary hover:bg-primary hover:text-primary-foreground"
             title="点击激活此位置并在右侧节点库选择节点"
           >
             <Plus className="h-3 w-3" />
@@ -237,14 +335,15 @@ export function FlowCanvas({
     );
   };
 
-  const renderNodeCard = (node: FlowNode) => {
-    const isSelected = selectedNodeId === node.id;
+  const renderNodeCard = (node: FlowNode, nodePath: string, dropContext?: NodeDropContext) => {
+    const isSelected = selectedNodeId === nodePath;
     const isAnchored = ANCHORED_TYPES.has(node.type);
+    const isBeingDragged = draggingSource?.kind === 'canvas' && draggingSource.nodeId === nodePath;
     const { Icon, bg } = getNodeVisual(node.type);
-    const diags = diagnosticsByNode[node.id] ?? [];
+    const diags = diagnosticsByNode[nodePath] ?? [];
     const hasErr = diags.some((d) => d.severity === 'error');
     const hasWarn = !hasErr && diags.length > 0;
-    const proj = projectedStates?.get(node.id);
+    const proj = projectedStates?.get(nodePath);
 
     let replayBorder = '';
     if (proj) {
@@ -255,24 +354,48 @@ export function FlowCanvas({
       else if (proj.status === 'cancelled') replayBorder = 'border-slate-400 striped-disabled opacity-70';
     }
 
+    const resolveCardDropTarget = (e: DragEvent<HTMLDivElement>): DropTarget | null => {
+      if (readOnly || !draggingSource || !dropContext) return null;
+      const bottomTarget = dropContext.insideTarget ?? dropContext.afterTarget ?? null;
+      if (!dropContext.beforeTarget) return bottomTarget;
+      if (!bottomTarget) return dropContext.beforeTarget;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const isTopHalf = e.clientY < rect.top + rect.height / 2;
+      return isTopHalf ? dropContext.beforeTarget : bottomTarget;
+    };
+
     return (
       <div
         data-canvas-interactive
-        data-node-id={node.id}
+        data-node-id={nodePath}
         draggable={!readOnly && !isAnchored}
         onDragStart={(e) => {
           if (readOnly || isAnchored) return;
+          if ((e.target as HTMLElement).closest('button')) {
+            e.preventDefault();
+            return;
+          }
           e.stopPropagation();
-          e.dataTransfer.setData('application/apicenter-node', node.id);
+          e.dataTransfer.setData('application/apicenter-node', nodePath);
+          e.dataTransfer.setData('text/plain', nodePath);
           e.dataTransfer.effectAllowed = 'move';
-          onSetDraggingSource?.({ kind: 'canvas', nodeId: node.id });
+          if (activeInsertTarget) onActivateInsertTarget?.(null);
+          onSetDraggingSource?.({ kind: 'canvas', nodeId: nodePath });
         }}
-        onDragEnd={() => onSetDraggingSource?.(null)}
+        onDragEnd={() => resetDragState()}
+        onDragOver={(e) => handleCardDragOver(e, resolveCardDropTarget(e))}
+        onDragLeave={(e) => {
+          e.stopPropagation();
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        }}
+        onDrop={(e) => handleCardDrop(e, resolveCardDropTarget(e))}
         onClick={(e) => {
           e.stopPropagation();
-          onSelectNode(node.id);
+          onSelectNode(nodePath);
         }}
-        className={`group relative flex w-64 cursor-pointer items-center gap-2.5 rounded-xl border bg-card px-3 py-2.5 transition-all ${
+        className={`group relative flex w-64 items-center gap-2.5 rounded-xl border bg-card px-3 py-2.5 transition-all ${
+          !readOnly && !isAnchored ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+        } ${isBeingDragged ? 'border-dashed opacity-40' : ''} ${
           replayBorder ||
           (isSelected
             ? 'border-primary ring-2 ring-primary/20 shadow-xs'
@@ -282,8 +405,8 @@ export function FlowCanvas({
         {!readOnly && !isAnchored && (
           <div
             data-drag-handle
-            className="-ml-1 cursor-grab text-muted-foreground/50 opacity-0 transition-opacity group-hover:opacity-100"
-            title="拖动重排"
+            className="-ml-1 cursor-grab text-muted-foreground/60 opacity-45 transition-opacity group-hover:opacity-100"
+            title="拖动挪动位置"
           >
             <GripVertical className="h-3.5 w-3.5" />
           </div>
@@ -302,7 +425,12 @@ export function FlowCanvas({
                   : '未命名步骤')}
             </span>
           </div>
-          <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{summarizeNodeSubtitle(node)}</div>
+          {(() => {
+            const subtitle = summarizeNodeSubtitle(node);
+            return subtitle ? (
+              <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{subtitle}</div>
+            ) : null;
+          })()}
         </div>
 
         {/* Diagnostic Indicator */}
@@ -350,7 +478,7 @@ export function FlowCanvas({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDuplicateNode(node.id);
+                  onDuplicateNode(nodePath);
                 }}
                 className="rounded p-1 text-muted-foreground hover:bg-primary/10 hover:text-primary"
                 title="复制节点"
@@ -363,7 +491,7 @@ export function FlowCanvas({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDeleteNode(node.id);
+                  onDeleteNode(nodePath);
                 }}
                 className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 title="删除节点"
@@ -382,31 +510,49 @@ export function FlowCanvas({
     parentNodeId: string | 'root',
     slot: DropTarget['slot'],
     compact = false,
+    parentPath: string | null = null,
   ) => {
+    const isEmpty = nodes.length === 0;
     return (
       <div className="flex flex-col items-center">
-        {renderDropConnector({ parentNodeId, slot, index: 0 }, compact)}
-        {nodes.map((node, idx) => (
-          <div key={node.id} className="flex flex-col items-center">
-            {renderNodeOrContainer(node)}
-            {renderDropConnector({ parentNodeId, slot, index: idx + 1 }, compact)}
-          </div>
-        ))}
+        {renderDropConnector({ parentNodeId, slot, index: 0 }, compact, isEmpty)}
+        {nodes.map((node, idx) => {
+          const nodePath = combineNodePath(parentPath, node.name);
+          const beforeTarget: DropTarget = { parentNodeId, slot, index: idx };
+          const afterTarget: DropTarget = { parentNodeId, slot, index: idx + 1 };
+          return (
+            <div key={`${nodePath}#${idx}`} className="flex flex-col items-center">
+              {renderNodeOrContainer(node, nodePath, { beforeTarget, afterTarget })}
+              {renderDropConnector(afterTarget, compact, false)}
+            </div>
+          );
+        })}
       </div>
     );
   };
 
-  const renderNodeOrContainer = (node: FlowNode) => {
+  const renderNodeOrContainer = (
+    node: FlowNode,
+    nodePath: string,
+    siblingDropContext?: NodeDropContext,
+  ) => {
+    const isContainerBeingDragged =
+      draggingSource?.kind === 'canvas' && draggingSource.nodeId === nodePath;
+    const draggingContainerClass = isContainerBeingDragged ? 'opacity-45 transition-opacity' : '';
+
     if (node.type === 'condition') {
-      const proj = projectedStates?.get(node.id);
+      const proj = projectedStates?.get(nodePath);
       const matchedId = proj?.latestRecord?.meta?.matchedBranchId as string | undefined;
       return (
-        <div className="flex flex-col items-center rounded-xl border border-violet-200/80 bg-violet-50/35 p-3">
-          {renderNodeCard(node)}
+        <div
+          className={`flex flex-col items-center rounded-xl border border-violet-200/80 bg-violet-50/35 p-3 ${draggingContainerClass}`}
+        >
+          {renderNodeCard(node, nodePath, { beforeTarget: siblingDropContext?.beforeTarget })}
           <div className="mt-3 flex flex-row items-start gap-3.5">
             {node.config.branches.map((b) => {
               const isMatched = matchedId === b.id;
               const isDimmed = Boolean(matchedId && !isMatched);
+              const branchPath = combineNodePath(nodePath, getBranchPathSegment(node, b));
               return (
                 <div
                   key={b.id}
@@ -418,11 +564,11 @@ export function FlowCanvas({
                         : 'border-slate-200/80'
                   }`}
                 >
-                  <div className="mb-1 flex w-full items-center justify-between px-1 text-[11px]">
+                  <div className="mb-1 flex w-full items-center justify-center gap-1.5 px-1 text-center text-[11px]">
                     <span className="font-semibold text-violet-700">{b.label}</span>
                     {b.isDefault && <span className="text-[10px] text-slate-400">默认兜底</span>}
                   </div>
-                  {renderStepList(b.steps, node.id, `branch:${b.id}`, true)}
+                  {renderStepList(b.steps, nodePath, `branch:${b.id}`, true, branchPath)}
                 </div>
               );
             })}
@@ -433,29 +579,41 @@ export function FlowCanvas({
 
     if (node.type === 'parallel') {
       return (
-        <div className="flex flex-col items-center rounded-xl border border-purple-200/80 bg-purple-50/35 p-3">
-          {renderNodeCard(node)}
+        <div
+          className={`flex flex-col items-center rounded-xl border border-purple-200/80 bg-purple-50/35 p-3 ${draggingContainerClass}`}
+        >
+          {renderNodeCard(node, nodePath, { beforeTarget: siblingDropContext?.beforeTarget })}
           <div className="mt-3 flex flex-row items-start gap-3.5">
-            {node.config.branches.map((b) => (
-              <div
-                key={b.id}
-                className="flex min-w-[272px] flex-col items-center rounded-lg border border-purple-200/70 bg-white/90 p-2.5"
-              >
-                <div className="mb-1 w-full px-1 text-[11px] font-semibold text-purple-700">{b.name || b.id}</div>
-                {renderStepList(b.steps, node.id, `branch:${b.id}`, true)}
-              </div>
-            ))}
+            {node.config.branches.map((b) => {
+              const branchPath = combineNodePath(nodePath, getBranchPathSegment(node, b));
+              return (
+                <div
+                  key={b.id}
+                  className="flex min-w-[272px] flex-col items-center rounded-lg border border-purple-200/70 bg-white/90 p-2.5"
+                >
+                  <div className="mb-1 w-full px-1 text-center text-[11px] font-semibold text-purple-700">
+                    {b.name || b.id}
+                  </div>
+                  {renderStepList(b.steps, nodePath, `branch:${b.id}`, true, branchPath)}
+                </div>
+              );
+            })}
           </div>
         </div>
       );
     }
 
-    if (node.type === 'foreach' || node.type === 'while') {
-      const iterList = projectedStates ? extractLoopIterationCounts(replayNodes, node.id) : [];
-      const curIter = activeIterations[node.id] ?? 0;
+    if (node.type === 'foreach') {
+      const iterList = projectedStates ? extractLoopIterationCounts(replayNodes, nodePath) : [];
+      const curIter = activeIterations[nodePath] ?? activeIterations[node.name] ?? 0;
       return (
-        <div className="flex flex-col items-center rounded-xl border border-dashed border-teal-300 bg-teal-50/30 p-3">
-          {renderNodeCard(node)}
+        <div
+          className={`flex flex-col items-center rounded-xl border border-dashed border-teal-300 bg-teal-50/30 p-3 ${draggingContainerClass}`}
+        >
+          {renderNodeCard(node, nodePath, {
+            beforeTarget: siblingDropContext?.beforeTarget,
+            insideTarget: { parentNodeId: nodePath, slot: 'steps', index: 0 },
+          })}
           {iterList.length > 0 && onChangeLoopIteration && (
             <div
               data-canvas-interactive
@@ -464,7 +622,7 @@ export function FlowCanvas({
               <button
                 type="button"
                 disabled={curIter <= 0}
-                onClick={() => onChangeLoopIteration(node.id, Math.max(0, curIter - 1))}
+                onClick={() => onChangeLoopIteration(nodePath, Math.max(0, curIter - 1))}
                 className="rounded p-0.5 hover:bg-teal-50 disabled:opacity-30"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
@@ -475,7 +633,7 @@ export function FlowCanvas({
               <button
                 type="button"
                 disabled={curIter >= iterList.length - 1}
-                onClick={() => onChangeLoopIteration(node.id, Math.min(iterList.length - 1, curIter + 1))}
+                onClick={() => onChangeLoopIteration(nodePath, Math.min(iterList.length - 1, curIter + 1))}
                 className="rounded p-0.5 hover:bg-teal-50 disabled:opacity-30"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
@@ -483,7 +641,7 @@ export function FlowCanvas({
             </div>
           )}
           <div className="mt-2 min-w-[276px] rounded-lg border border-teal-100 bg-white/85 p-2">
-            {renderStepList(node.config.steps, node.id, 'steps', true)}
+            {renderStepList(node.config.steps, nodePath, 'steps', true, nodePath)}
           </div>
         </div>
       );
@@ -491,22 +649,23 @@ export function FlowCanvas({
 
     if (node.type === 'try_catch') {
       return (
-        <div className="flex flex-col items-center rounded-xl border border-orange-200 bg-orange-50/30 p-3">
-          {renderNodeCard(node)}
+        <div
+          className={`flex flex-col items-center rounded-xl border border-orange-200 bg-orange-50/30 p-3 ${draggingContainerClass}`}
+        >
+          {renderNodeCard(node, nodePath, { beforeTarget: siblingDropContext?.beforeTarget })}
           <div className="mt-3 flex flex-row items-start gap-3">
             {(
               [
-                ['try', 'TRY 执行区', node.config.trySteps],
-                ['catch', 'CATCH 异常区 (vars.__error)', node.config.catchSteps],
-                ['finally', 'FINALLY 收尾区', node.config.finallySteps],
+                ['try', 'TRY', node.config.trySteps],
+                ['catch', 'CATCH', node.config.catchSteps],
               ] as const
             ).map(([slot, title, list]) => (
               <div
                 key={slot}
                 className="flex min-w-[264px] flex-col items-center rounded-lg border border-orange-200/70 bg-white/90 p-2"
               >
-                <div className="mb-1 w-full px-1 text-[11px] font-semibold text-orange-700">{title}</div>
-                {renderStepList(list, node.id, slot, true)}
+                <div className="mb-1 w-full px-1 text-center text-[11px] font-semibold text-orange-700">{title}</div>
+                {renderStepList(list, nodePath, slot, true, combineNodePath(nodePath, slot))}
               </div>
             ))}
           </div>
@@ -515,33 +674,35 @@ export function FlowCanvas({
     }
 
     if (node.type === 'db_transaction') {
-      const proj = projectedStates?.get(node.id);
+      const proj = projectedStates?.get(nodePath);
       const committed = (proj?.latestRecord?.output as { committed?: boolean } | undefined)?.committed;
       return (
-        <div className="flex flex-col items-center rounded-xl border border-amber-300 bg-amber-50/35 p-3">
-          <div className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px]">
-            <span className="font-mono font-semibold text-amber-800">
-              TX · {node.config.connectionCode || '未绑定库'} ({node.config.isolationLevel})
-            </span>
-            {committed !== undefined && (
-              <span
-                className={`text-[10px] font-semibold ${
-                  committed ? 'text-emerald-700' : 'text-rose-700'
-                }`}
-              >
-                {committed ? '已提交' : '已回滚'}
-              </span>
-            )}
-          </div>
-          {renderNodeCard(node)}
+        <div
+          className={`flex flex-col items-center rounded-xl border border-dashed border-amber-300 bg-amber-50/35 p-3 ${draggingContainerClass}`}
+        >
+          {renderNodeCard(node, nodePath, {
+            beforeTarget: siblingDropContext?.beforeTarget,
+            insideTarget: { parentNodeId: nodePath, slot: 'steps', index: 0 },
+          })}
           <div className="mt-2 min-w-[276px] rounded-lg border border-amber-200/70 bg-white/90 p-2">
-            {renderStepList(node.config.steps, node.id, 'steps', true)}
+            {committed !== undefined && (
+              <div className="mb-1 text-center">
+                <span
+                  className={`text-[10px] font-semibold ${
+                    committed ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {committed ? '事务已提交' : '事务已回滚'}
+                </span>
+              </div>
+            )}
+            {renderStepList(node.config.steps, nodePath, 'steps', true, nodePath)}
           </div>
         </div>
       );
     }
 
-    return renderNodeCard(node);
+    return renderNodeCard(node, nodePath, siblingDropContext);
   };
 
   return (
@@ -551,6 +712,7 @@ export function FlowCanvas({
       onMouseMove={handleMouseMove}
       onMouseUp={stopPanning}
       onMouseLeave={stopPanning}
+      onDragOver={handleCanvasDragOver}
       onWheel={(e) => {
         if ((e.ctrlKey || e.metaKey) && onZoomChange) {
           e.preventDefault();
@@ -573,13 +735,13 @@ export function FlowCanvas({
             <>
               <div
                 data-canvas-interactive
-                data-node-id={dsl.trigger.id}
+                data-node-id={dsl.trigger.name}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSelectNode(dsl.trigger.id);
+                  onSelectNode(dsl.trigger.name);
                 }}
                 className={`group flex w-72 cursor-pointer items-center gap-3 rounded-xl border-2 border-dashed bg-card px-4 py-3.5 transition-all ${
-                  selectedNodeId === dsl.trigger.id
+                  selectedNodeId === dsl.trigger.name
                     ? 'border-primary bg-primary/5 ring-4 ring-primary/15'
                     : 'border-border hover:border-primary hover:bg-primary/5'
                 }`}
@@ -598,8 +760,8 @@ export function FlowCanvas({
                 <div className="flex flex-col items-center opacity-70">
                   <div className="h-7 w-px bg-border" />
                   {dsl.steps.map((step, idx) => (
-                    <div key={step.id} className="flex flex-col items-center">
-                      {renderNodeOrContainer(step)}
+                    <div key={`${step.name}#${idx}`} className="flex flex-col items-center">
+                      {renderNodeOrContainer(step, step.name)}
                       {idx < dsl.steps.length - 1 && <div className="h-7 w-px bg-border" />}
                     </div>
                   ))}
@@ -608,9 +770,14 @@ export function FlowCanvas({
             </>
           ) : (
             <>
-              {renderNodeCard(dsl.trigger)}
-              {renderStepList(dsl.steps, 'root', 'root')}
-              {dsl.response && renderNodeCard(dsl.response)}
+              {renderNodeCard(dsl.trigger, dsl.trigger.name, {
+                afterTarget: { parentNodeId: 'root', slot: 'root', index: 0 },
+              })}
+              {renderStepList(dsl.steps, 'root', 'root', false, null)}
+              {dsl.response &&
+                renderNodeCard(dsl.response, dsl.response.name, {
+                  beforeTarget: { parentNodeId: 'root', slot: 'root', index: dsl.steps.length },
+                })}
             </>
           )}
         </div>

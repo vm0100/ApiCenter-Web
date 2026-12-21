@@ -9,7 +9,6 @@ import {
 } from './debugParams.ts';
 
 const sampleApiTrigger: ApiTriggerNode = {
-  id: 'api_trigger_1',
   name: '获取用户订单汇总',
   type: 'api_trigger',
   config: {
@@ -37,7 +36,6 @@ const sampleApiTrigger: ApiTriggerNode = {
 };
 
 const sampleCronTrigger: CronTriggerNode = {
-  id: 'cron_trigger_1',
   name: '定时同步',
   type: 'cron_trigger',
   config: {
@@ -93,22 +91,35 @@ test('buildInitialDebugDraft pre-fills values from entryInput on retry', () => {
 });
 
 test('validateAndBuildDebugPayload validates required fields, coerces types, and formats preview URL', () => {
-  const draft = buildInitialDebugDraft(sampleApiTrigger);
-  const invalid = validateAndBuildDebugPayload(sampleApiTrigger, draft);
+  const trigger: ApiTriggerNode = {
+    ...sampleApiTrigger,
+    config: {
+      ...sampleApiTrigger.config,
+      path: '/v1/users/{userId}/orders/{orderSeq}',
+      parameters: [
+        ...sampleApiTrigger.config.parameters,
+        { name: 'orderSeq', in: 'path', dataType: 'integer', required: true },
+      ],
+    },
+  };
+  const draft = buildInitialDebugDraft(trigger);
+  const invalid = validateAndBuildDebugPayload(trigger, draft);
   assert.equal(invalid.ok, false);
   assert.ok(invalid.pathErrors.userId);
+  assert.ok(invalid.pathErrors.orderSeq);
   assert.equal(Object.keys(invalid.headerErrors).length, 1);
 
   draft.pathValues.userId = 'U 100';
+  draft.pathValues.orderSeq = '42';
   draft.headerRows[0].value = 'tenant_1';
   draft.bodyJsonText = '{"orderNo": "ORD-9", "amount": 42}';
 
-  const preview = buildPreviewUrl(sampleApiTrigger.config.path, draft.pathValues, draft.queryRows);
-  assert.equal(preview, '/v1/users/U%20100/orders?limit=20');
+  const preview = buildPreviewUrl(trigger.config.path, draft.pathValues, draft.queryRows);
+  assert.equal(preview, '/v1/users/U%20100/orders/42?limit=20');
 
-  const valid = validateAndBuildDebugPayload(sampleApiTrigger, draft);
+  const valid = validateAndBuildDebugPayload(trigger, draft);
   assert.equal(valid.ok, true);
-  assert.deepEqual(valid.payload?.path, { userId: 'U 100' });
+  assert.deepEqual(valid.payload?.path, { userId: 'U 100', orderSeq: '42' });
   assert.deepEqual(valid.payload?.query, { limit: 20 });
   assert.deepEqual(valid.payload?.header, { 'X-Tenant-Id': 'tenant_1' });
   assert.deepEqual(valid.payload?.body, { orderNo: 'ORD-9', amount: 42 });

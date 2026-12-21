@@ -5,6 +5,10 @@ import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';
+import {
+  formatConstValueForInput,
+  parseConstValueByExpectedType,
+} from '@/app/shared/lib/flowUtils';
 import { cn } from '@/app/shared/lib/utils';
 import type {
   JsPackageDto,
@@ -28,6 +32,32 @@ export interface MappingValueFieldProps {
   label?: string;
   compact?: boolean;
   disabled?: boolean;
+  expectedType?: string;
+}
+
+function isSameConstValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  return false;
+}
+
+function getConstPlaceholder(expectedType?: string): string {
+  switch (expectedType?.trim().toLowerCase()) {
+    case 'array':
+      return '请输入 JSON 数组，如 [1, 2, 3]';
+    case 'object':
+      return '请输入 JSON 对象，如 {"key": "value"}';
+    case 'boolean':
+      return '请输入 true 或 false';
+    case 'integer':
+      return '请输入整数';
+    case 'number':
+      return '请输入数字';
+    default:
+      return '请输入固定值';
+  }
 }
 
 type SimpleMappingMode = 'select' | 'const' | 'script';
@@ -47,10 +77,15 @@ export function MappingValueField({
   label,
   compact = false,
   disabled = false,
+  expectedType,
 }: MappingValueFieldProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [exprDialogOpen, setExprDialogOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [constDraft, setConstDraft] = useState<{ text: string; parsed: unknown }>(() => ({
+    text: value.sourceType === 'const' ? formatConstValueForInput(value.value) : '',
+    parsed: value.sourceType === 'const' ? value.value : undefined,
+  }));
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -82,6 +117,7 @@ export function MappingValueField({
     setPickerOpen(false);
     switch (nextMode) {
       case 'const':
+        setConstDraft({ text: '', parsed: '' });
         onChange({ sourceType: 'const', value: '' });
         break;
       case 'select':
@@ -142,21 +178,17 @@ export function MappingValueField({
             size={controlSize}
             disabled={disabled}
             value={
-              typeof value.value === 'object' && value.value !== null
-                ? JSON.stringify(value.value)
-                : String(value.value ?? '')
+              isSameConstValue(constDraft.parsed, value.value)
+                ? constDraft.text
+                : formatConstValueForInput(value.value)
             }
             onChange={(e) => {
               const raw = e.target.value;
-              let parsed: unknown = raw;
-              if (raw === 'true') parsed = true;
-              else if (raw === 'false') parsed = false;
-              else if (raw !== '' && !Number.isNaN(Number(raw)) && /^-?\d+(\.\d+)?$/.test(raw)) {
-                parsed = Number(raw);
-              }
+              const parsed = parseConstValueByExpectedType(raw, expectedType);
+              setConstDraft({ text: raw, parsed });
               onChange({ sourceType: 'const', value: parsed });
             }}
-            placeholder="请输入固定值"
+            placeholder={getConstPlaceholder(expectedType)}
             className="min-w-0 flex-1 rounded-none rounded-r-[5px] border-0 bg-transparent font-mono shadow-none focus-visible:ring-0"
           />
         )}
@@ -286,6 +318,8 @@ interface ParamMappingEditorProps {
   hideLabel?: boolean;
   compact?: boolean;
   depth?: number;
+  layout?: 'vertical' | 'horizontal';
+  expectedType?: string;
 }
 
 export function ParamMappingEditor({
@@ -298,6 +332,8 @@ export function ParamMappingEditor({
   hideLabel = false,
   compact = false,
   depth = 0,
+  layout = 'vertical',
+  expectedType,
 }: ParamMappingEditorProps) {
   const [newPropKey, setNewPropKey] = useState('');
 
@@ -314,32 +350,64 @@ export function ParamMappingEditor({
           </div>
         )}
         <div className="space-y-2.5 border-l border-border pl-3">
-          {entries.map(([k, spec]) => (
-            <div key={k} className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-foreground">
-                  <span className="h-2 w-2 rounded-full border-2 border-emerald-500" />
-                  {k}
+          {entries.map(([k, spec]) =>
+            layout === 'horizontal' && spec.sourceType !== 'object' ? (
+              <div key={k} className="flex items-center gap-3">
+                <span
+                  title={k}
+                  className="inline-flex w-20 shrink-0 items-center gap-1.5 truncate font-mono text-xs font-medium text-foreground"
+                >
+                  <span className="h-2 w-2 shrink-0 rounded-full border-2 border-emerald-500" />
+                  <span className="truncate">{k}</span>
                 </span>
+                <div className="min-w-0 flex-1">
+                  <ParamMappingEditor
+                    value={spec}
+                    onChange={(nextChild) =>
+                      onChange({
+                        sourceType: 'object',
+                        properties: { ...value.properties, [k]: nextChild },
+                      })
+                    }
+                    variables={variables}
+                    scriptModules={scriptModules}
+                    jsPackages={jsPackages}
+                    label={k}
+                    hideLabel
+                    compact
+                    depth={depth + 1}
+                    layout="horizontal"
+                  />
+                </div>
               </div>
-              <ParamMappingEditor
-                value={spec}
-                onChange={(nextChild) =>
-                  onChange({
-                    sourceType: 'object',
-                    properties: { ...value.properties, [k]: nextChild },
-                  })
-                }
-                variables={variables}
-                scriptModules={scriptModules}
-                jsPackages={jsPackages}
-                label={k}
-                hideLabel
-                compact
-                depth={depth + 1}
-              />
-            </div>
-          ))}
+            ) : (
+              <div key={k} className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-foreground">
+                    <span className="h-2 w-2 rounded-full border-2 border-emerald-500" />
+                    {k}
+                  </span>
+                </div>
+                <ParamMappingEditor
+                  value={spec}
+                  onChange={(nextChild) =>
+                    onChange({
+                      sourceType: 'object',
+                      properties: { ...value.properties, [k]: nextChild },
+                    })
+                  }
+                  variables={variables}
+                  scriptModules={scriptModules}
+                  jsPackages={jsPackages}
+                  label={k}
+                  hideLabel
+                  compact
+                  depth={depth + 1}
+                  layout={layout}
+                />
+              </div>
+            ),
+          )}
           <div className="flex items-center gap-1.5 pt-1">
             <Input
               size="sm"
@@ -385,6 +453,28 @@ export function ParamMappingEditor({
     );
   }
 
+  if (layout === 'horizontal' && label && !hideLabel) {
+    return (
+      <div className="flex min-w-0 items-center gap-3">
+        <Label className="w-20 shrink-0 text-[11.5px] font-medium text-muted-foreground">
+          {label}
+        </Label>
+        <div className="min-w-0 flex-1">
+          <MappingValueField
+            value={value}
+            onChange={onChange}
+            variables={variables}
+            scriptModules={scriptModules}
+            jsPackages={jsPackages}
+            label={label}
+            compact={compact}
+            expectedType={expectedType}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-w-0 space-y-2">
       {label && !hideLabel && (
@@ -398,6 +488,7 @@ export function ParamMappingEditor({
         jsPackages={jsPackages}
         label={label}
         compact={compact}
+        expectedType={expectedType}
       />
     </div>
   );

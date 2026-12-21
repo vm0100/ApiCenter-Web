@@ -5,23 +5,18 @@ export type FlowNodeType =
   | 'var_declare'
   | 'var_assign'
   | 'list_op'
-  | 'json_transform'
   | 'condition'
   | 'foreach'
-  | 'while'
   | 'parallel'
   | 'try_catch'
   | 'throw_error'
   | 'early_return'
-  | 'http_request'
   | 'connector_invoke'
-  | 'db_transaction'
-  | 'cache_op';
+  | 'db_transaction';
 
 export type ContainerNodeType =
   | 'condition'
   | 'foreach'
-  | 'while'
   | 'parallel'
   | 'try_catch'
   | 'db_transaction';
@@ -150,14 +145,6 @@ export interface ApiResponseConfig {
   body?: ParamMappingSpec | null;
 }
 
-export interface VarDeclareItem {
-  varName: string;
-  dataType: DataSchemaType;
-  initialValue: ParamMappingSpec;
-  schema?: DataSchemaNode;
-  description?: string;
-}
-
 export interface VarAssignItem {
   targetPath: string;
   value: ParamMappingSpec;
@@ -201,7 +188,6 @@ export interface ParallelBranch {
 }
 
 export interface BaseFlowNode {
-  id: string;
   name: string;
   type: FlowNodeType;
   description?: string;
@@ -227,8 +213,7 @@ export interface ApiResponseNode extends BaseFlowNode {
 export interface VarDeclareNode extends BaseFlowNode {
   type: 'var_declare';
   config: {
-    schema?: DataSchemaNode;
-    items?: VarDeclareItem[];
+    schema: DataSchemaNode;
   };
 }
 
@@ -264,16 +249,6 @@ export interface ListOpNode extends BaseFlowNode {
   };
 }
 
-export interface JsonTransformNode extends BaseFlowNode {
-  type: 'json_transform';
-  config: {
-    mode: 'mapping' | 'parse' | 'stringify';
-    source?: ParamMappingSpec;
-    targetSchema?: DataSchemaNode;
-    mapping?: ParamMappingSpec;
-  };
-}
-
 export interface ConditionNode extends BaseFlowNode {
   type: 'condition';
   config: { branches: ConditionBranch[] };
@@ -283,20 +258,9 @@ export interface ForeachNode extends BaseFlowNode {
   type: 'foreach';
   config: {
     source: ParamMappingSpec;
-    itemAlias: string;
-    indexAlias: string;
-    maxIterations: number;
-    steps: FlowNode[];
-  };
-}
-
-export interface WhileNode extends BaseFlowNode {
-  type: 'while';
-  config: {
-    conditionExpr: string;
-    indexAlias: string;
-    maxIterations: number;
-    onMaxIterations?: 'fail' | 'break';
+    itemAlias?: string;
+    indexAlias?: string;
+    maxIterations?: number;
     steps: FlowNode[];
   };
 }
@@ -304,7 +268,7 @@ export interface WhileNode extends BaseFlowNode {
 export interface ParallelNode extends BaseFlowNode {
   type: 'parallel';
   config: {
-    failStrategy: 'fail_fast' | 'wait_all';
+    failStrategy?: 'fail_fast' | 'wait_all';
     maxConcurrency: number;
     branches: ParallelBranch[];
   };
@@ -313,10 +277,8 @@ export interface ParallelNode extends BaseFlowNode {
 export interface TryCatchNode extends BaseFlowNode {
   type: 'try_catch';
   config: {
-    catchErrorCodes: string[];
     trySteps: FlowNode[];
     catchSteps: FlowNode[];
-    finallySteps: FlowNode[];
   };
 }
 
@@ -325,7 +287,11 @@ export interface ThrowErrorNode extends BaseFlowNode {
   config: {
     errorCode: string;
     httpStatusCode: number;
-    message: ParamMappingSpec;
+    contentType?: string;
+    bodyMode?: 'json' | 'raw' | 'binary' | 'empty';
+    headers?: Record<string, ParamMappingSpec>;
+    body?: ParamMappingSpec | null;
+    message?: ParamMappingSpec;
     details?: ParamMappingSpec;
     retryable?: boolean;
   };
@@ -345,35 +311,26 @@ export interface EarlyReturnNode extends BaseFlowNode {
   };
 }
 
-export interface HttpRequestNode extends BaseFlowNode {
-  type: 'http_request';
-  config: {
-    connectionCode: string | null;
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD';
-    url: ParamMappingSpec;
-    timeoutMs: number;
-    failOnHttpError: boolean;
-    successStatusCodes: number[];
-    headers: Record<string, ParamMappingSpec>;
-    query: Record<string, ParamMappingSpec>;
-    bodyMode: 'none' | 'json' | 'form' | 'raw';
-    body?: ParamMappingSpec | null;
-    outputSchema?: DataSchemaNode;
-  };
-}
-
 export interface ConnectorInvokeActionConfig {
   mode: 'action';
   connectionCode: string;
   actionCode: string;
   timeoutMs?: number;
   failOnHttpError?: boolean;
+  settings?: Record<string, unknown>;
   inputs: {
     path?: Record<string, ParamMappingSpec>;
     query?: Record<string, ParamMappingSpec>;
     header?: Record<string, ParamMappingSpec>;
     body?: ParamMappingSpec | null;
     params?: Record<string, ParamMappingSpec>;
+    apiParams?: {
+      path?: Record<string, ParamMappingSpec>;
+      query?: Record<string, ParamMappingSpec>;
+      header?: Record<string, ParamMappingSpec>;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
   };
   outputSchema?: DataSchemaNode;
 }
@@ -408,19 +365,6 @@ export interface DbTransactionNode extends BaseFlowNode {
   };
 }
 
-export interface CacheOpNode extends BaseFlowNode {
-  type: 'cache_op';
-  config: {
-    connectionCode: string | null;
-    operation: 'get' | 'set' | 'del' | 'incr' | 'expire';
-    key: ParamMappingSpec;
-    value?: ParamMappingSpec;
-    serialization?: 'json' | 'raw';
-    ttlSeconds?: number;
-    incrementBy?: number;
-  };
-}
-
 export type FlowNode =
   | ApiTriggerNode
   | CronTriggerNode
@@ -428,18 +372,14 @@ export type FlowNode =
   | VarDeclareNode
   | VarAssignNode
   | ListOpNode
-  | JsonTransformNode
   | ConditionNode
   | ForeachNode
-  | WhileNode
   | ParallelNode
   | TryCatchNode
   | ThrowErrorNode
   | EarlyReturnNode
-  | HttpRequestNode
   | ConnectorInvokeNode
-  | DbTransactionNode
-  | CacheOpNode;
+  | DbTransactionNode;
 
 export interface FlowSettings {
   timeoutMs: number;
@@ -480,11 +420,14 @@ export interface PagedResult<T> {
 }
 
 export interface FlowGroupDto {
+  id?: string;
   groupId: string;
   parentId: string | null;
   name: string;
   sortOrder: number;
   flowCount: number;
+  createdAt?: string;
+  children?: FlowGroupDto[];
 }
 
 export interface FlowSummaryDto {
@@ -495,7 +438,7 @@ export interface FlowSummaryDto {
   triggerType: 'api' | 'cron';
   tags: string[];
   description: string | null;
-  layoutMode: 'vertical' | 'horizontal';
+  layoutMode: 'vertical';
   latestVersion: number;
   publishedVersion: number | null;
   isPublished: boolean;
@@ -518,7 +461,7 @@ export interface FlowDetailDto {
   triggerType: 'api' | 'cron';
   tags: string[];
   description: string | null;
-  layoutMode: 'vertical' | 'horizontal';
+  layoutMode: 'vertical';
   latestVersion: number;
   publishedVersion: number | null;
   isPublished: boolean;
@@ -576,7 +519,7 @@ export interface FlowExportDocument {
   triggerType: 'api' | 'cron';
   description: string | null;
   tags: string[];
-  layoutMode: 'vertical' | 'horizontal';
+  layoutMode: 'vertical';
   version: number | null;
   dsl: FlowDefinition;
 }
@@ -668,7 +611,7 @@ export interface ExecutionDetailDto extends ExecutionSummaryDto {
     headers: Record<string, string>;
     body: unknown;
   } | null;
-  flowDsl: FlowDefinition;
+  flowDsl: FlowDefinition | null;
   nodes: ExecutionNodeRecordDto[];
 }
 
@@ -695,8 +638,8 @@ export interface ConnectionDto {
   connectionId: string;
   code: string;
   name: string;
-  kind: 'http' | 'database' | 'redis';
-  providerType: 'http' | 'mysql' | 'sqlserver' | 'postgresql' | 'redis';
+  kind: 'http' | 'database' | 'redis' | (string & {});
+  providerType: 'http' | 'mysql' | 'sqlserver' | 'postgresql' | 'redis' | (string & {});
   groupName: string;
   tags: string[];
   description?: string | null;
@@ -710,6 +653,117 @@ export interface ConnectionDto {
   rowVersion: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ConnectorIcon {
+  format: 'svg' | 'icon_key' | 'url' | (string & {});
+  value: string;
+  accentColor?: string | null;
+}
+
+export type ConnectorActionDiscoveryMode = 'Static' | 'Dynamic' | 'Hybrid';
+
+export interface ConnectorCapabilities {
+  supportsProbe: boolean;
+  supportsTransactions: boolean;
+  supportsSchemaInspection: boolean;
+  supportsDynamicOptions: boolean;
+  supportsActionAnalysis: boolean;
+}
+
+export interface ConnectorFieldSpec {
+  key: string;
+  label: string;
+  fieldType: 'string' | 'number' | 'boolean' | 'select' | 'key_value' | 'secret' | (string & {});
+  required: boolean;
+  defaultValue?: unknown;
+  options?: string[] | null;
+  description?: string | null;
+  section: string;
+  visibleWhen?: string | null;
+}
+
+export interface ConnectorDescriptor {
+  providerCode: string;
+  category: string;
+  displayName: string;
+  description: string;
+  icon: ConnectorIcon;
+  actionDiscoveryMode: ConnectorActionDiscoveryMode;
+  connectionFields: ConnectorFieldSpec[];
+  secretFields: ConnectorFieldSpec[];
+  capabilities: ConnectorCapabilities;
+}
+
+export type ActionUiControlType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'boolean'
+  | 'select'
+  | 'code_editor'
+  | 'param_mapping_list'
+  | 'param_mapping_table'
+  | 'body_mapper'
+  | 'key_value'
+  | 'dynamic_select'
+  | 'dynamic_field_conditions'
+  | (string & {});
+
+export interface ActionUiField {
+  bindPath: string;
+  label: string;
+  controlType: ActionUiControlType;
+  required?: boolean;
+  defaultValue?: unknown;
+  hint?: string | null;
+  visibleWhen?: string | null;
+  props?: Record<string, unknown> | null;
+}
+
+export interface ActionUiSection {
+  key: string;
+  title?: string | null;
+  fields: ActionUiField[];
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
+}
+
+export interface ActionUiSchema {
+  sections: ActionUiSection[];
+}
+
+export interface ConnectorActionSummary {
+  actionCode: string;
+  displayName: string;
+  description?: string | null;
+  sourceKind: 'static' | 'dynamic' | (string & {});
+}
+
+export interface ConnectorActionDescriptor {
+  actionCode: string;
+  displayName: string;
+  description?: string | null;
+  uiSchema: ActionUiSchema;
+  outputSchema?: DataSchemaNode | null;
+  isIdempotent?: boolean;
+}
+
+export interface ConnectorSelectOption {
+  label: string;
+  value: string;
+  description?: string | null;
+}
+
+export interface ConnectorActionDiagnostic {
+  severity: 'error' | 'warning' | (string & {});
+  code: string;
+  message: string;
+}
+
+export interface ConnectorActionAnalysisResult {
+  detectedParameters: string[];
+  diagnostics: ConnectorActionDiagnostic[];
 }
 
 export interface ConnectionTypeOptionDto {
@@ -757,7 +811,7 @@ export interface ConnectionActionDto {
   connectionId: string;
   actionCode: string;
   name: string;
-  actionKind: 'http_api' | 'db_query' | 'db_execute' | 'redis_op';
+  actionKind: 'http_api' | 'db_query' | 'db_execute';
   description?: string | null;
   spec: Record<string, unknown>;
   inputSchema: DataSchemaNode;
@@ -792,6 +846,40 @@ export interface ScriptModuleDto {
   rowVersion: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScriptTypingsFileDto {
+  filePath: string;
+  content: string;
+}
+
+export interface ScriptTypingsResponseDto {
+  files: ScriptTypingsFileDto[];
+}
+
+export interface ScriptTestLogEntry {
+  level: string;
+  message: string;
+  timestamp: string;
+  data?: unknown;
+}
+
+export interface ScriptTestErrorSummary {
+  code: string;
+  message: string;
+  nodeId?: string | null;
+  scopePath?: string | null;
+  httpStatus?: number | null;
+  details?: unknown;
+}
+
+export interface ScriptTestResponseDto {
+  succeeded: boolean;
+  durationMs: number;
+  output?: unknown;
+  inferredOutputSchema?: DataSchemaNode | null;
+  logs: ScriptTestLogEntry[];
+  error?: ScriptTestErrorSummary | null;
 }
 
 export interface JsPackageDto {
@@ -925,12 +1013,15 @@ export interface AssetReferenceDto {
 export interface NodeDescriptorDto {
   type: FlowNodeType;
   label: string;
+  displayName?: string;
   category: 'entry' | 'data' | 'control' | 'external';
   categoryLabel: string;
   description: string;
   isContainer: boolean;
   isAnchored: boolean;
+  isSystemFixed?: boolean;
   supportsErrorPolicy: boolean;
+  supportedTriggerTypes?: Array<'api' | 'cron'>;
   defaultConfig?: Record<string, unknown>;
   defaultConfigByTrigger?: Partial<Record<'api' | 'cron', Record<string, unknown>>>;
 }
@@ -942,7 +1033,7 @@ export interface DropTarget {
 }
 
 export type DragSource =
-  | { kind: 'palette'; nodeType: FlowNodeType }
+  | { kind: 'palette'; nodeType: FlowNodeType; connectionCode?: string }
   | { kind: 'canvas'; nodeId: string };
 
 export interface VariableTreeNode {
@@ -954,6 +1045,7 @@ export interface VariableTreeNode {
   isSecret?: boolean;
   sourceNodeId?: string;
   children?: VariableTreeNode[];
+  itemNode?: VariableTreeNode;
 }
 
 export interface ProjectedNodeState {

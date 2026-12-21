@@ -1,4 +1,4 @@
-import { Database, Globe, Server, type LucideIcon } from 'lucide-react';
+import { Database, Globe, Plug, Server, type LucideIcon } from 'lucide-react';
 import type { ConnectionDto } from '../types/apicenter';
 
 export interface ProviderVisual {
@@ -45,6 +45,15 @@ export function getConnectionProviderVisual(providerType: ConnectionDto['provide
         bgClass: 'bg-[#e11d48] text-white',
         Icon: Server,
       };
+    default: {
+      const upper = String(providerType || 'EXT').toUpperCase();
+      return {
+        label: upper,
+        shortTag: upper.slice(0, 6),
+        bgClass: 'bg-slate-600 text-white',
+        Icon: Plug,
+      };
+    }
   }
 }
 

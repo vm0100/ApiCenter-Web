@@ -2,6 +2,8 @@ import { Router } from 'express';
 import {
   appendAudit,
   hashSecret,
+  timingSafeStringEqual,
+  verifySecretHash,
   type ApiCenterStore,
 } from '../store.ts';
 import { getEffectiveAdminSecretSource, paginateItems, sendApiError } from './common.ts';
@@ -54,9 +56,27 @@ export function createSettingsRouter(store: ApiCenterStore): Router {
   });
 
   router.put('/settings/admin-secret', (req, res) => {
+    const source = getEffectiveAdminSecretSource(store);
+    const currentSecret =
+      typeof req.body?.currentSecret === 'string' ? req.body.currentSecret.trim() : '';
+    if (source.mode !== 'none') {
+      if (!currentSecret) {
+        sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '旧管理密钥 currentSecret 不能为空。');
+        return;
+      }
+      const valid =
+        source.mode === 'env'
+          ? timingSafeStringEqual(currentSecret, source.envValue!)
+          : verifySecretHash(currentSecret, store.adminSecret.hash!);
+      if (!valid) {
+        sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '旧管理密钥校验失败，请确认后重试。');
+        return;
+      }
+    }
+
     const newSecret = typeof req.body?.newSecret === 'string' ? req.body.newSecret.trim() : '';
-    if (newSecret.length < 6) {
-      sendApiError(res, 400, 'ADMIN_SECRET_TOO_SHORT', '管理密钥长度至少为 6 位');
+    if (newSecret.length < 8) {
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '管理密钥 newSecret 长度不能少于 8 位。');
       return;
     }
     store.adminSecret = {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
-import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeEditor } from '@/app/shared/editor';
 import {
   BODY_CONTENT_TYPES,
   SchemaTreeTable,
@@ -163,49 +163,52 @@ export function ApiTriggerForm({
   return (
     <>
       <section className="space-y-3">
-        <span className="block text-xs font-semibold text-foreground">接口地址</span>
-
-        <div className="flex overflow-hidden rounded-md border border-border bg-card focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
-          <SelectField
-            value={node.config.method}
-            disabled={readOnly}
-            onValueChange={(next) =>
-              mutate((d) => {
-                if (d.type === 'api_trigger') {
-                  d.config.method = next as typeof d.config.method;
-                }
-              })
-            }
-            options={HTTP_METHOD_OPTIONS}
-            ariaLabel="HTTP 方法"
-            className="w-[86px] shrink-0 rounded-none border-0 border-r border-border bg-muted/60 font-mono font-semibold text-primary focus-visible:ring-0"
-          />
-          <Input
-            value={node.config.path}
-            onChange={(e) => syncApiPathParams(e.target.value)}
-            placeholder="/v1/orders/{orderId}"
-            className="min-w-0 flex-1 rounded-none border-0 bg-transparent font-mono shadow-none focus-visible:ring-0"
-          />
+        <div className="flex items-center gap-3">
+          <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">接口地址</Label>
+          <div className="flex min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-card focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+            <SelectField
+              value={node.config.method}
+              disabled={readOnly}
+              onValueChange={(next) =>
+                mutate((d) => {
+                  if (d.type === 'api_trigger') {
+                    d.config.method = next as typeof d.config.method;
+                  }
+                })
+              }
+              options={HTTP_METHOD_OPTIONS}
+              ariaLabel="HTTP 方法"
+              className="w-[86px] shrink-0 rounded-none border-0 border-r border-border bg-muted/60 font-mono font-semibold text-primary focus-visible:ring-0"
+            />
+            <Input
+              value={node.config.path}
+              onChange={(e) => syncApiPathParams(e.target.value)}
+              placeholder="/v1/orders/{orderId}"
+              className="min-w-0 flex-1 rounded-none border-0 bg-transparent font-mono shadow-none focus-visible:ring-0"
+            />
+          </div>
         </div>
 
-        <div className="space-y-1.5">
-          <Label className="text-[11.5px] text-muted-foreground">访问鉴权</Label>
-          <Tabs
-            value={node.config.auth.type}
-            onValueChange={(val) => {
-              if (readOnly) return;
-              mutate((d) => {
-                if (d.type === 'api_trigger') {
-                  d.config.auth.type = val as typeof d.config.auth.type;
-                }
-              });
-            }}
-          >
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="oauth2">OAuth 2.0 鉴权</TabsTrigger>
-              <TabsTrigger value="none">公开访问</TabsTrigger>
-            </TabsList>
-          </Tabs>
+        <div className="flex items-center gap-3">
+          <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">访问鉴权</Label>
+          <div className="min-w-0 flex-1">
+            <Tabs
+              value={node.config.auth.type}
+              onValueChange={(val) => {
+                if (readOnly) return;
+                mutate((d) => {
+                  if (d.type === 'api_trigger') {
+                    d.config.auth.type = val as typeof d.config.auth.type;
+                  }
+                });
+              }}
+            >
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="oauth2">OAuth 2.0 鉴权</TabsTrigger>
+                <TabsTrigger value="none">公开访问</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
         </div>
       </section>
 
@@ -383,7 +386,7 @@ export function ApiTriggerForm({
             >
               <input
                 type="radio"
-                name={`api-trigger-body-mode-${node.id}`}
+                name="api-trigger-body-mode"
                 checked={node.config.body.mode === opt.value}
                 disabled={readOnly}
                 onChange={() => handleBodyModeChange(opt.value)}
@@ -475,21 +478,25 @@ export function CronTriggerForm({
   cronPreview: string[];
 }) {
   return (
-    <section className="space-y-4">
-      <div className="space-y-1.5">
-        <Label className="text-[11.5px] text-muted-foreground">执行周期（Cron 表达式）</Label>
-        <Input
-          value={node.config.cronExpression}
-          onChange={(e) =>
-            mutate((d) => {
-              if (d.type === 'cron_trigger') d.config.cronExpression = e.target.value;
-            })
-          }
-          placeholder="*/15 * * * *"
-          className="font-mono"
-        />
+    <section className="space-y-3.5">
+      <div className="space-y-2">
+        <div className="flex items-center gap-3">
+          <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">执行周期</Label>
+          <div className="min-w-0 flex-1">
+            <Input
+              value={node.config.cronExpression}
+              onChange={(e) =>
+                mutate((d) => {
+                  if (d.type === 'cron_trigger') d.config.cronExpression = e.target.value;
+                })
+              }
+              placeholder="*/15 * * * *"
+              className="font-mono"
+            />
+          </div>
+        </div>
         {cronPreview.length > 0 && (
-          <div className="mt-2 space-y-1 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <div className="space-y-1 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
             <div className="text-[10.5px] font-sans font-medium text-muted-foreground">
               最近触发时间预览
             </div>
@@ -502,32 +509,36 @@ export function CronTriggerForm({
         )}
       </div>
 
-      <div className="space-y-1.5">
-        <Label className="text-[11.5px] text-muted-foreground">时区</Label>
-        <Input
-          value={node.config.timeZone}
-          onChange={(e) =>
-            mutate((d) => {
-              if (d.type === 'cron_trigger') d.config.timeZone = e.target.value;
-            })
-          }
-          className="font-mono"
-        />
+      <div className="flex items-center gap-3">
+        <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">时区</Label>
+        <div className="min-w-0 flex-1">
+          <Input
+            value={node.config.timeZone}
+            onChange={(e) =>
+              mutate((d) => {
+                if (d.type === 'cron_trigger') d.config.timeZone = e.target.value;
+              })
+            }
+            className="font-mono"
+          />
+        </div>
       </div>
-      <div className="space-y-1.5">
-        <Label className="text-[11.5px] text-muted-foreground">重叠触发策略</Label>
-        <SelectField
-          value={node.config.concurrencyPolicy}
-          disabled={readOnly}
-          onValueChange={(next) =>
-            mutate((d) => {
-              if (d.type === 'cron_trigger') {
-                d.config.concurrencyPolicy = next as typeof d.config.concurrencyPolicy;
-              }
-            })
-          }
-          options={CRON_CONCURRENCY_OPTIONS}
-        />
+      <div className="flex items-center gap-3">
+        <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">重叠触发策略</Label>
+        <div className="min-w-0 flex-1">
+          <SelectField
+            value={node.config.concurrencyPolicy}
+            disabled={readOnly}
+            onValueChange={(next) =>
+              mutate((d) => {
+                if (d.type === 'cron_trigger') {
+                  d.config.concurrencyPolicy = next as typeof d.config.concurrencyPolicy;
+                }
+              })
+            }
+            options={CRON_CONCURRENCY_OPTIONS}
+          />
+        </div>
       </div>
     </section>
   );
@@ -541,11 +552,13 @@ export function ApiResponseForm({
   mutate,
 }: NodeFormBaseProps<Extract<FlowNode, { type: 'api_response' }>>) {
   return (
-    <section className="space-y-4">
+    <section className="space-y-3.5">
       <ParamMappingEditor
         scriptModules={scriptModules}
         jsPackages={jsPackages}
         label="HTTP 状态码"
+        layout="horizontal"
+        expectedType="integer"
         value={node.config.statusCode}
         onChange={(v) =>
           mutate((d) => {
@@ -555,23 +568,26 @@ export function ApiResponseForm({
         variables={variables}
         compact
       />
-      <div className="space-y-1.5">
-        <Label className="text-[11.5px] text-muted-foreground">内容类型</Label>
-        <Input
-          value={node.config.contentType}
-          onChange={(e) =>
-            mutate((d) => {
-              if (d.type === 'api_response') d.config.contentType = e.target.value;
-            })
-          }
-          className="font-mono"
-        />
+      <div className="flex items-center gap-3">
+        <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">内容类型</Label>
+        <div className="min-w-0 flex-1">
+          <Input
+            value={node.config.contentType}
+            onChange={(e) =>
+              mutate((d) => {
+                if (d.type === 'api_response') d.config.contentType = e.target.value;
+              })
+            }
+            className="font-mono"
+          />
+        </div>
       </div>
-      <div className="border-t border-border/70 pt-4">
+      <div className="border-t border-border/70 pt-3.5">
         <ParamMappingEditor
           scriptModules={scriptModules}
           jsPackages={jsPackages}
           label="返回内容"
+          layout="horizontal"
           value={node.config.body ?? { sourceType: 'object', properties: {} }}
           onChange={(v) =>
             mutate((d) => {

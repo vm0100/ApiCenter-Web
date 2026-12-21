@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
-import { setAdminSecret } from '@/app/core/http/client';
+import { ApiError, setAdminSecret } from '@/app/core/http/client';
 import {
   getRuntimeSettings,
   updateAdminSecret,
@@ -42,6 +42,7 @@ export function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>('runtime');
   const [activeTemplate, setActiveTemplate] = useState<ActiveTemplateKind>('api');
   const [settings, setSettings] = useState<RuntimeSettingsDto | null>(null);
+  const [currentSecret, setCurrentSecret] = useState('');
   const [newSecret, setNewSecret] = useState('');
   const [confirmSecret, setConfirmSecret] = useState('');
   const [saving, setSaving] = useState(false);
@@ -149,9 +150,13 @@ export function SettingsPage() {
 
   const updateSecret = async () => {
     const nextErrors: AdminSecretErrors = {};
+    const trimmedCurrent = currentSecret.trim();
     const trimmed = newSecret.trim();
-    if (trimmed.length < 6) {
-      nextErrors.newSecret = '管理密钥长度不能少于 6 位字符';
+    if (!trimmedCurrent) {
+      nextErrors.currentSecret = '请输入旧管理密钥';
+    }
+    if (trimmed.length < 8) {
+      nextErrors.newSecret = '管理密钥长度不能少于 8 位字符';
     }
     if (confirmSecret.trim() !== trimmed) {
       nextErrors.confirmSecret = '两次输入的管理密钥不一致';
@@ -164,13 +169,18 @@ export function SettingsPage() {
     setSecretErrors({});
     setSaving(true);
     try {
-      await updateAdminSecret(trimmed);
+      await updateAdminSecret(trimmedCurrent, trimmed);
       setAdminSecret(trimmed, true);
+      setCurrentSecret('');
       setNewSecret('');
       setConfirmSecret('');
       toast.success('管理密钥已更新，当前会话已同步生效');
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (e instanceof ApiError && e.code === 'COMMON_VALIDATION_FAILED' && msg.includes('旧管理密钥')) {
+        setSecretErrors({ currentSecret: msg });
+      }
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -288,9 +298,11 @@ export function SettingsPage() {
 
       {activeTab === 'secret' && (
         <AdminSecretPanel
+          currentSecret={currentSecret}
           newSecret={newSecret}
           confirmSecret={confirmSecret}
           errors={secretErrors}
+          onCurrentSecretChange={setCurrentSecret}
           onNewSecretChange={setNewSecret}
           onConfirmSecretChange={setConfirmSecret}
           onClearError={(field) => setSecretErrors((prev) => ({ ...prev, [field]: undefined }))}

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Code2, Maximize2, Minimize2 } from 'lucide-react';
-import { ScriptWorkspaceEditor } from '@/app/shared/components/editor/ScriptWorkspaceEditor';
+import { ScriptWorkspaceEditor } from '@/app/shared/editor';
 import { Button } from '@/app/shared/components/ui/button';
 import {
   Dialog,
@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/app/shared/components/ui/dialog';
 import { cn } from '@/app/shared/lib/utils';
+import { toast } from '@/app/shared/lib/toast';
 import type {
   JsPackageDto,
   ScriptImportRef,
@@ -89,6 +90,10 @@ function ExpressionEditorDialogBody({
         <Button
           type="button"
           onClick={() => {
+            if (!draftExpr.trim()) {
+              toast.error('表达式不能为空');
+              return;
+            }
             onConfirm(draftExpr, draftImports);
             onOpenChange(false);
           }}

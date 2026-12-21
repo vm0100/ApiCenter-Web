@@ -132,9 +132,13 @@ export function createScriptsRouter(store: ApiCenterStore): Router {
       sendApiError(res, 404, 'SCRIPT_MODULE_NOT_FOUND', '脚本模块不存在');
       return;
     }
-    const expectedVersion = parseIfMatch(req.header('If-Match'));
-    if (expectedVersion !== null && expectedVersion !== mod.rowVersion) {
-      sendApiError(res, 412, 'CONCURRENCY_CONFLICT', '脚本模块已被修改，请刷新后重试');
+    const ifMatch = parseIfMatch(req.header('If-Match'));
+    if (ifMatch.present && !ifMatch.valid) {
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '请求头 If-Match 格式非法');
+      return;
+    }
+    if (ifMatch.rowVersion !== null && ifMatch.rowVersion !== mod.rowVersion) {
+      sendApiError(res, 409, 'COMMON_CONCURRENCY_CONFLICT', '脚本模块已被修改，请刷新后重试');
       return;
     }
     const before = structuredClone(mod);
@@ -197,7 +201,7 @@ export function createScriptsRouter(store: ApiCenterStore): Router {
         store,
         deps,
       });
-      res.json({ ok: true, exportName, durationMs, result });
+      res.json({ succeeded: true, durationMs, output: result, logs: [], error: null });
     } catch (err) {
       sendApiError(
         res,
@@ -206,6 +210,50 @@ export function createScriptsRouter(store: ApiCenterStore): Router {
         err instanceof Error ? err.message : '脚本试跑失败',
       );
     }
+  });
+
+  router.post('/scripts/typings', (req, res) => {
+    const mode = typeof req.body?.mode === 'string' ? req.body.mode : 'script_node';
+    const imports = Array.isArray(req.body?.imports) ? req.body.imports : [];
+    const files: Array<{ filePath: string; content: string }> = [];
+
+    if (mode === 'expression') {
+      files.push({
+        filePath: 'ts:apicenter/crypto.d.ts',
+        content: 'declare const crypto: Record<string, (...args: any[]) => any>;',
+      });
+    } else {
+      files.push({
+        filePath: 'ts:apicenter/ctx.d.ts',
+        content: 'declare const ctx: { log: Console; http: (...args: any[]) => Promise<any>; cache: Record<string, any>; crypto: Record<string, any>; call: (...args: any[]) => Promise<any>; setVar: (path: string, val: any) => void };',
+      });
+    }
+    files.push({
+      filePath: 'ts:apicenter/fn.d.ts',
+      content: 'declare const fn: Record<string, (...args: any[]) => any>;',
+    });
+
+    for (const item of imports) {
+      if (item?.type === 'script_module' && typeof item.moduleCode === 'string') {
+        const mod = store.scriptModules.find((m) => m.moduleCode === item.moduleCode);
+        const content =
+          mod?.dtsContent?.trim() || `declare const ${item.moduleCode}: Record<string, (...args: any[]) => any>;`;
+        files.push({
+          filePath: `ts:apicenter/modules/${item.moduleCode}.d.ts`,
+          content,
+        });
+      } else if (item?.type === 'js_package' && typeof item.packageName === 'string') {
+        const pkg = store.jsPackages.find((p) => p.packageName === item.packageName);
+        const alias = (typeof item.alias === 'string' && item.alias) || pkg?.defaultAlias || item.packageName;
+        const content = pkg?.dtsContent?.trim() || `declare const ${alias}: any;`;
+        files.push({
+          filePath: `ts:apicenter/packages/${alias}.d.ts`,
+          content,
+        });
+      }
+    }
+
+    res.json({ files });
   });
 
   router.get('/js-packages', (req, res) => {

@@ -1,18 +1,15 @@
 import {
   AlertTriangle,
   ArrowRightCircle,
-  Braces,
   Clock,
   CornerUpLeft,
   Database,
   GitBranch,
   GitFork,
   Globe,
-  Layers,
   ListFilter,
   PlugZap,
   Repeat,
-  RotateCw,
   ShieldAlert,
   Tag,
 } from 'lucide-react';
@@ -31,14 +28,10 @@ export function getNodeVisual(type: FlowNodeType) {
       return { Icon: Tag, bg: 'bg-sky-500', softBg: 'bg-sky-50 text-sky-600' };
     case 'list_op':
       return { Icon: ListFilter, bg: 'bg-cyan-500', softBg: 'bg-cyan-50 text-cyan-600' };
-    case 'json_transform':
-      return { Icon: Braces, bg: 'bg-indigo-500', softBg: 'bg-indigo-50 text-indigo-600' };
     case 'condition':
       return { Icon: GitBranch, bg: 'bg-violet-500', softBg: 'bg-violet-50 text-violet-600' };
     case 'foreach':
       return { Icon: Repeat, bg: 'bg-teal-500', softBg: 'bg-teal-50 text-teal-600' };
-    case 'while':
-      return { Icon: RotateCw, bg: 'bg-teal-600', softBg: 'bg-teal-50 text-teal-700' };
     case 'parallel':
       return { Icon: GitFork, bg: 'bg-purple-500', softBg: 'bg-purple-50 text-purple-600' };
     case 'try_catch':
@@ -47,14 +40,10 @@ export function getNodeVisual(type: FlowNodeType) {
       return { Icon: AlertTriangle, bg: 'bg-rose-500', softBg: 'bg-rose-50 text-rose-600' };
     case 'early_return':
       return { Icon: CornerUpLeft, bg: 'bg-cyan-600', softBg: 'bg-cyan-50 text-cyan-700' };
-    case 'http_request':
-      return { Icon: Globe, bg: 'bg-emerald-500', softBg: 'bg-emerald-50 text-emerald-600' };
     case 'connector_invoke':
       return { Icon: PlugZap, bg: 'bg-emerald-600', softBg: 'bg-emerald-50 text-emerald-700' };
     case 'db_transaction':
       return { Icon: Database, bg: 'bg-amber-600', softBg: 'bg-amber-50 text-amber-700' };
-    case 'cache_op':
-      return { Icon: Layers, bg: 'bg-pink-500', softBg: 'bg-pink-50 text-pink-600' };
   }
 }
 

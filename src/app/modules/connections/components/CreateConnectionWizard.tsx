@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
-import { createConnection, listConnectionTypes } from '@/app/modules/connections/api';
+import { createConnection, listConnectorDescriptors } from '@/app/modules/connections/api';
 import {
   WizardBasicStep,
   WizardEndpointStep,
@@ -8,8 +8,14 @@ import {
 } from '@/app/modules/connections/components/ConnectionWizardSteps';
 import { Button } from '@/app/shared/components/ui/button';
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@/app/shared/components/ui/sheet';
+import {
+  buildDefaultConfigFromDescriptor,
+  evaluateVisibleWhen,
+  getByDotPath,
+  getConnectorCategoryLabel,
+} from '@/app/shared/lib/connectorSchemaUtils';
 import { toast } from '@/app/shared/lib/toast';
-import type { ConnectionDto, ConnectionTypeOptionDto, SecretFieldPatch } from '@/app/shared/types/apicenter';
+import type { ConnectionDto, ConnectorDescriptor, SecretFieldPatch } from '@/app/shared/types/apicenter';
 
 interface CreateConnectionWizardProps {
   open: boolean;
@@ -19,48 +25,26 @@ interface CreateConnectionWizardProps {
 
 export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConnectionWizardProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [catalog, setCatalog] = useState<ConnectionTypeOptionDto[]>([]);
+  const [catalog, setCatalog] = useState<ConnectorDescriptor[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
-  const [activeCategory, setActiveCategory] = useState<'all' | ConnectionTypeOptionDto['category']>('all');
+  const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchText, setSearchText] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState<ConnectionDto['providerType'] | ''>('');
+  const [selectedProvider, setSelectedProvider] = useState<string>('');
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-  const [groupName, setGroupName] = useState('');
+  const [groupName, setGroupName] = useState('默认分组');
   const [description, setDescription] = useState('');
 
-  const [baseUrl, setBaseUrl] = useState('');
-  const [timeoutMs, setTimeoutMs] = useState(0);
-  const [authType, setAuthType] = useState<'bearer' | 'none'>('bearer');
-  const [host, setHost] = useState('');
-  const [port, setPort] = useState(0);
-  const [database, setDatabase] = useState('');
-  const [username, setUsername] = useState('');
-  const [readOnly, setReadOnly] = useState(false);
-  const [keyPrefix, setKeyPrefix] = useState('');
-  const [secretValue, setSecretValue] = useState('');
+  const [config, setConfig] = useState<Record<string, unknown>>({});
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
 
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  const applyTypeDefaults = (item: ConnectionTypeOptionDto) => {
-    const cfg = item.defaultConfig ?? {};
-    setGroupName(item.defaultGroupName);
-    setPort(Number(cfg.port ?? item.defaultPort));
-    if (item.kind === 'http') {
-      setBaseUrl(String(cfg.baseUrl ?? ''));
-      setTimeoutMs(Number(cfg.timeoutMs ?? 0));
-      setAuthType(cfg.authType === 'none' ? 'none' : 'bearer');
-    } else if (item.kind === 'redis') {
-      setHost(String(cfg.host ?? ''));
-      setKeyPrefix(String(cfg.keyPrefix ?? ''));
-    } else {
-      setHost(String(cfg.host ?? ''));
-      setDatabase(String(cfg.database ?? ''));
-      setUsername(String(cfg.username ?? ''));
-      setReadOnly(Boolean(cfg.readOnly));
-    }
+  const applyDescriptorDefaults = (item: ConnectorDescriptor) => {
+    setConfig(buildDefaultConfigFromDescriptor(item));
+    setSecrets({});
   };
 
   const clearFieldError = (field: string) => {
@@ -79,19 +63,21 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
     setSearchText('');
     setName('');
     setCode('');
+    setGroupName('默认分组');
     setDescription('');
-    setSecretValue('');
+    setConfig({});
+    setSecrets({});
     setFieldErrors({});
 
     let active = true;
     setLoadingCatalog(true);
-    listConnectionTypes()
-      .then((types) => {
+    listConnectorDescriptors()
+      .then((list) => {
         if (!active) return;
-        setCatalog(types);
-        if (types.length > 0) {
-          setSelectedProvider(types[0].providerType);
-          applyTypeDefaults(types[0]);
+        setCatalog(list);
+        if (list.length > 0) {
+          setSelectedProvider(list[0].providerCode);
+          applyDescriptorDefaults(list[0]);
         }
       })
       .catch((e) => {
@@ -108,20 +94,20 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
   }, [open]);
 
   const categories = useMemo(() => {
-    const seen = new Map<ConnectionTypeOptionDto['category'], string>();
+    const seen = new Map<string, string>();
     for (const item of catalog) {
       if (!seen.has(item.category)) {
-        seen.set(item.category, item.categoryLabel);
+        seen.set(item.category, getConnectorCategoryLabel(item.category));
       }
     }
     return [
-      { id: 'all' as const, label: '全部连接器' },
+      { id: 'all', label: '全部连接器' },
       ...Array.from(seen.entries()).map(([id, label]) => ({ id, label })),
     ];
   }, [catalog]);
 
   const selectedItem = useMemo(
-    () => catalog.find((item) => item.providerType === selectedProvider) ?? catalog[0] ?? null,
+    () => catalog.find((item) => item.providerCode === selectedProvider) ?? catalog[0] ?? null,
     [catalog, selectedProvider],
   );
 
@@ -131,24 +117,25 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
       if (activeCategory !== 'all' && item.category !== activeCategory) return false;
       if (!kw) return true;
       return (
-        item.title.toLowerCase().includes(kw) ||
-        item.providerType.toLowerCase().includes(kw) ||
+        item.displayName.toLowerCase().includes(kw) ||
+        item.providerCode.toLowerCase().includes(kw) ||
         item.description.toLowerCase().includes(kw) ||
-        item.keywords.some((k) => k.includes(kw))
+        item.category.toLowerCase().includes(kw)
       );
     });
-    const groups = new Map<string, ConnectionTypeOptionDto[]>();
+    const groups = new Map<string, ConnectorDescriptor[]>();
     for (const item of filtered) {
-      const list = groups.get(item.categoryLabel) ?? [];
+      const catLabel = getConnectorCategoryLabel(item.category);
+      const list = groups.get(catLabel) ?? [];
       list.push(item);
-      groups.set(item.categoryLabel, list);
+      groups.set(catLabel, list);
     }
     return Array.from(groups.entries());
   }, [catalog, activeCategory, searchText]);
 
-  const handleSelectProvider = (item: ConnectionTypeOptionDto) => {
-    setSelectedProvider(item.providerType);
-    applyTypeDefaults(item);
+  const handleSelectProvider = (item: ConnectorDescriptor) => {
+    setSelectedProvider(item.providerCode);
+    applyDescriptorDefaults(item);
   };
 
   const handleNextFromStep1 = () => {
@@ -177,24 +164,33 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
 
   const handleSubmit = async () => {
     if (!selectedItem) return;
-    const kind = selectedItem.kind;
     const nextErrors: Record<string, string> = {};
-    if (kind === 'http') {
-      if (!baseUrl.trim()) {
-        nextErrors.baseUrl = '请输入服务地址 (Base URL)';
-      } else if (!/^https?:\/\//i.test(baseUrl.trim())) {
-        nextErrors.baseUrl = '服务地址需以 http:// 或 https:// 开头';
-      }
-    } else {
-      if (!host.trim()) nextErrors.host = '请输入主机地址';
-      if (!port || Number.isNaN(Number(port)) || Number(port) < 1 || Number(port) > 65535) {
-        nextErrors.port = '端口须在 1 – 65535 之间';
-      }
-      if (kind === 'database') {
-        if (!database.trim()) nextErrors.database = '请输入数据库名称';
-        if (!username.trim()) nextErrors.username = '请输入用户名';
+
+    for (const field of selectedItem.connectionFields) {
+      if (!evaluateVisibleWhen(field.visibleWhen, config)) continue;
+      const val = getByDotPath(config, field.key);
+      const isEmpty =
+        val === undefined ||
+        val === null ||
+        (typeof val === 'string' && !val.trim()) ||
+        (field.fieldType === 'number' && typeof val === 'number' && Number.isNaN(val));
+
+      if (field.required && isEmpty) {
+        nextErrors[field.key] = `请输入${field.label}`;
+      } else if (field.key === 'baseUrl' && typeof val === 'string' && val.trim() && !/^https?:\/\//i.test(val.trim())) {
+        nextErrors[field.key] = '服务地址需以 http:// 或 https:// 开头';
+      } else if (field.key === 'port' && typeof val === 'number' && (val < 1 || val > 65535)) {
+        nextErrors[field.key] = '端口须在 1 – 65535 之间';
       }
     }
+
+    for (const sf of selectedItem.secretFields) {
+      if (!evaluateVisibleWhen(sf.visibleWhen, config)) continue;
+      if (sf.required && !(secrets[sf.key] ?? '').trim()) {
+        nextErrors[`secret.${sf.key}`] = `请输入${sf.label}`;
+      }
+    }
+
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
       return;
@@ -202,42 +198,25 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
 
     setFieldErrors({});
     setSubmitting(true);
-    const defaultCfg = selectedItem.defaultConfig ?? {};
-    const config =
-      kind === 'http'
-        ? {
-            baseUrl: baseUrl.trim(),
-            timeoutMs: Number(timeoutMs) || Number(defaultCfg.timeoutMs ?? 8000),
-            authType,
-          }
-        : kind === 'redis'
-          ? {
-              host: host.trim(),
-              port: Number(port) || selectedItem.defaultPort,
-              database: Number(defaultCfg.database ?? 0),
-              keyPrefix: keyPrefix.trim() || String(defaultCfg.keyPrefix ?? ''),
-            }
-          : {
-              host: host.trim(),
-              port: Number(port) || selectedItem.defaultPort,
-              database: database.trim(),
-              username: username.trim(),
-              readOnly,
-            };
-    const secretKey = kind === 'http' ? 'bearerToken' : 'password';
-    const secrets: Record<string, SecretFieldPatch> = secretValue.trim()
-      ? { [secretKey]: { mode: 'set', value: secretValue.trim() } }
-      : {};
+
+    const secretPatches: Record<string, SecretFieldPatch> = {};
+    for (const sf of selectedItem.secretFields) {
+      if (!evaluateVisibleWhen(sf.visibleWhen, config)) continue;
+      const val = (secrets[sf.key] ?? '').trim();
+      if (val) {
+        secretPatches[sf.key] = { mode: 'set', value: val };
+      }
+    }
 
     try {
       const created = await createConnection({
         code: code.trim(),
         name: name.trim(),
-        providerType: selectedItem.providerType,
-        groupName: groupName.trim() || selectedItem.defaultGroupName,
+        providerType: selectedItem.providerCode,
+        groupName: groupName.trim() || '默认分组',
         description: description.trim(),
         config,
-        secrets,
+        secrets: secretPatches,
       });
       toast.success(`连接「${created.name}」已创建`);
       onCreated(created);
@@ -345,46 +324,17 @@ export function CreateConnectionWizard({ open, onClose, onCreated }: CreateConne
           {step === 3 && selectedItem && (
             <WizardEndpointStep
               selectedItem={selectedItem}
-              name={name}
-              code={code}
-              groupName={groupName}
-              baseUrl={baseUrl}
-              onBaseUrlChange={(v) => {
-                setBaseUrl(v);
-                clearFieldError('baseUrl');
+              config={config}
+              onConfigChange={(next) => {
+                setConfig(next);
+                setFieldErrors({});
               }}
-              timeoutMs={timeoutMs}
-              onTimeoutMsChange={setTimeoutMs}
-              authType={authType}
-              onAuthTypeChange={setAuthType}
-              host={host}
-              onHostChange={(v) => {
-                setHost(v);
-                clearFieldError('host');
+              secrets={secrets}
+              onSecretChange={(k, v) => {
+                setSecrets((prev) => ({ ...prev, [k]: v }));
+                clearFieldError(`secret.${k}`);
               }}
-              port={port}
-              onPortChange={(v) => {
-                setPort(v);
-                clearFieldError('port');
-              }}
-              database={database}
-              onDatabaseChange={(v) => {
-                setDatabase(v);
-                clearFieldError('database');
-              }}
-              username={username}
-              onUsernameChange={(v) => {
-                setUsername(v);
-                clearFieldError('username');
-              }}
-              readOnly={readOnly}
-              onReadOnlyChange={setReadOnly}
-              keyPrefix={keyPrefix}
-              onKeyPrefixChange={setKeyPrefix}
-              secretValue={secretValue}
-              onSecretValueChange={setSecretValue}
               errors={fieldErrors}
-              onEditBasic={() => setStep(2)}
             />
           )}
         </div>

@@ -11,7 +11,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeEditor } from '@/app/shared/editor';
 import { Button } from '@/app/shared/components/ui/button';
 import {
   Dialog,

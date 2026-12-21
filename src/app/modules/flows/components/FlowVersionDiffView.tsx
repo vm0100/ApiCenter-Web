@@ -1,5 +1,5 @@
 import { GitCompare, RotateCcw, Undo2 } from 'lucide-react';
-import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeBlock } from '@/app/shared/editor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/app/shared/components/ui/card';

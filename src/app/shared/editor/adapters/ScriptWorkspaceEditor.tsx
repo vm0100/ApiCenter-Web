@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Braces, ChevronLeft, ChevronRight, Package, Search } from 'lucide-react';
 import { filterVariableTree, VariableTreeList } from '@/app/modules/flows/components/expression/VariableTreeList';
 import { Input } from '@/app/shared/components/ui/input';
@@ -10,13 +10,13 @@ import type {
   ScriptModuleDto,
   VariableTreeNode,
 } from '@/app/shared/types/apicenter';
-import { LightCodeEditor } from './LightCodeEditor';
-import {
-  buildScriptCompletionContext,
-  ScriptDependencyManager,
-} from './ScriptDependencySelector';
+import { LightCodeEditor } from '../core/LightCodeEditor';
+import type { EditorExtraLib } from '../core/monacoConfig';
+import { buildFlowContextDts } from './flowContextDts';
+import { ScriptDependencyManager } from './ScriptDependencySelector';
+import { getScriptTypingsCached } from './scriptTypingsClient';
 
-interface ScriptWorkspaceEditorProps {
+export interface ScriptWorkspaceEditorProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
@@ -42,11 +42,13 @@ export function ScriptWorkspaceEditor({
   scriptInsertFormat = 'identifier',
 }: ScriptWorkspaceEditorProps) {
   const hasContextVars = variables !== undefined;
+  const mode = hasContextVars ? 'expression' : 'script_module';
   const [activeTab, setActiveTab] = useState<'vars' | 'scripts'>(
     hasContextVars ? 'vars' : 'scripts',
   );
   const [varSearch, setVarSearch] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [typingsLibs, setTypingsLibs] = useState<EditorExtraLib[]>([]);
   const insertFnRef = useRef<((text: string) => void) | null>(null);
 
   const handleInsertReady = useCallback((fn: ((text: string) => void) | null) => {
@@ -69,9 +71,38 @@ export function ScriptWorkspaceEditor({
     [variables, varSearch],
   );
 
-  const completionContext = useMemo(
-    () => buildScriptCompletionContext(imports, scriptModules, jsPackages),
-    [imports, scriptModules, jsPackages],
+  const importsKey = JSON.stringify(imports);
+  const stableImports = useMemo(
+    () => JSON.parse(importsKey) as ScriptImportRef[],
+    [importsKey],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    getScriptTypingsCached(mode, stableImports)
+      .then((libs) => {
+        if (!cancelled) {
+          setTypingsLibs(libs);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTypingsLibs([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, stableImports]);
+
+  const contextLibs = useMemo<EditorExtraLib[]>(
+    () => (hasContextVars ? [buildFlowContextDts(variables)] : []),
+    [hasContextVars, variables],
+  );
+
+  const extraLibs = useMemo<EditorExtraLib[]>(
+    () => [...typingsLibs, ...contextLibs],
+    [typingsLibs, contextLibs],
   );
 
   const keepEditorFocusOnMouseDown = (e: MouseEvent<HTMLElement>) => {
@@ -90,7 +121,7 @@ export function ScriptWorkspaceEditor({
           onChange={onChange}
           language="JavaScript"
           placeholder={placeholder}
-          completionContext={completionContext}
+          extraLibs={extraLibs}
           onInsertReady={handleInsertReady}
           borderless
           hideHeader

@@ -9,7 +9,7 @@ import {
   rollbackFlowVersion,
   type FlowVersionSnapshotDto,
 } from '../api';
-import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeBlock } from '@/app/shared/editor';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import {
@@ -438,9 +438,6 @@ export function FlowVersionsPage() {
                         <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-muted/30 px-3.5 text-xs">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate font-semibold text-foreground">{inspectedNode.name}</span>
-                            <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
-                              {inspectedNode.id}
-                            </span>
                           </div>
                           <Button
                             type="button"

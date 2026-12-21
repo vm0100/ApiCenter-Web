@@ -10,19 +10,22 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
-  const store = createInitialStore();
-
-  app.use(express.json({ limit: '2mb' }));
+  const apiMode = process.env.APICENTER_API_MODE === 'api' ? 'api' : 'mock';
 
   app.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
       service: 'apicenter',
+      apiMode,
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.use('/api-center/api/v1', createApiCenterRouter(store));
+  if (apiMode === 'mock') {
+    const store = createInitialStore();
+    app.use(express.json({ limit: '2mb' }));
+    app.use('/api-center/api/v1', createApiCenterRouter(store));
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

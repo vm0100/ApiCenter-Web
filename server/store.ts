@@ -3,6 +3,7 @@ import net from 'node:net';
 import vm from 'node:vm';
 import type {
   ApiKeyDto,
+  ApiResponseTemplateSpec,
   AssetReferenceDto,
   AuditLogDto,
   ConnectionActionDto,
@@ -10,6 +11,7 @@ import type {
   ConnectionTypeOptionDto,
   CronJobDto,
   DbTableSchemaDto,
+  ErrorTemplateSpec,
   ExecutionDetailDto,
   ExecutionNodeRecordDto,
   ExecutionSummaryDto,
@@ -24,6 +26,7 @@ import type {
   GlobalVariableDto,
   JsPackageDto,
   NodeDescriptorDto,
+  ParamMappingSpec,
   RuntimeSettingsDto,
   ScriptGroupDto,
   ScriptModuleDep,
@@ -32,7 +35,14 @@ import type {
   SecretFieldPatch,
   ValidationDiagnostic,
 } from '../src/app/shared/types/apicenter.ts';
-import { getChildStepArrays, getVarDeclareSchema } from '../src/app/shared/lib/flowUtils.ts';
+import {
+  combineNodePath,
+  getBranchPathSegment,
+  getChildStepArrays,
+  getChildStepSlots,
+  getVarDeclareSchema,
+  validateNodeNameSegment,
+} from '../src/app/shared/lib/flowUtils.ts';
 
 export interface StoredFlowRecord {
   flowId: string;
@@ -42,7 +52,7 @@ export interface StoredFlowRecord {
   triggerType: 'api' | 'cron';
   tags: string[];
   description: string | null;
-  layoutMode: 'vertical' | 'horizontal';
+  layoutMode: 'vertical';
   latestVersion: number;
   publishedVersion: number | null;
   isPublished: boolean;
@@ -60,10 +70,14 @@ export interface StoredFlowRecord {
   lastCronStatus: ExecutionSummaryDto['status'] | null;
 }
 
+export type MockConnectionActionDto = Omit<ConnectionActionDto, 'actionKind'> & {
+  actionKind: ConnectionActionDto['actionKind'] | 'redis_op';
+};
+
 export interface StoredConnectionRecord {
   meta: Omit<ConnectionDto, 'secrets' | 'actionCount' | 'actions'>;
   secretValues: Record<string, string>;
-  actions: ConnectionActionDto[];
+  actions: MockConnectionActionDto[];
   dbSchema: DbTableSchemaDto[];
 }
 
@@ -112,7 +126,7 @@ export function createBuiltinConnectionActions(
   connectionId: string,
   kind: 'http' | 'database' | 'redis',
   now: string,
-): ConnectionActionDto[] {
+): MockConnectionActionDto[] {
   if (kind === 'database') {
     return [
       {
@@ -208,11 +222,186 @@ export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 }
 
+const DEFAULT_API_RESPONSE_TEMPLATE: ApiResponseTemplateSpec = {
+  enabled: true,
+  httpStatus: 200,
+  contentType: 'application/json',
+  bodyTemplate: JSON.stringify(
+    { code: 0, message: 'ok', data: '{{data}}', traceId: '{{traceId}}' },
+    null,
+    2,
+  ),
+};
+
+const DEFAULT_ERROR_RESPONSE_TEMPLATE: ErrorTemplateSpec = {
+  enabled: true,
+  forceHttpStatus: null,
+  contentType: 'application/json',
+  bodyTemplate: JSON.stringify(
+    { code: '{{error.code}}', message: '{{error.message}}', traceId: '{{traceId}}' },
+    null,
+    2,
+  ),
+};
+
+function convertTemplateStringToParamMapping(raw: string): ParamMappingSpec {
+  const trimmed = raw.trim();
+  if (trimmed === '{{data}}') {
+    return { sourceType: 'select', path: '' };
+  }
+  if (trimmed === '{{traceId}}') {
+    return { sourceType: 'select', path: 'request.traceId' };
+  }
+  if (trimmed === '{{error.code}}') {
+    return { sourceType: 'select', path: 'error.code' };
+  }
+  if (trimmed === '{{error.message}}') {
+    return { sourceType: 'select', path: 'error.message' };
+  }
+  if (trimmed === '{{error.status}}') {
+    return { sourceType: 'select', path: 'error.httpStatus' };
+  }
+  if (trimmed === '{{error.details}}') {
+    return { sourceType: 'select', path: 'error.details' };
+  }
+  if (trimmed === '{{timestamp}}') {
+    return { sourceType: 'script', expression: 'fn.nowIso()' };
+  }
+  if (
+    raw.includes('{{traceId}}') ||
+    raw.includes('{{timestamp}}') ||
+    raw.includes('{{error.code}}') ||
+    raw.includes('{{error.message}}') ||
+    raw.includes('{{error.status}}') ||
+    raw.includes('{{error.details}}')
+  ) {
+    return {
+      sourceType: 'template',
+      template: raw
+        .replaceAll('{{traceId}}', '{{request.traceId}}')
+        .replaceAll('{{timestamp}}', '{{fn.nowIso()}}')
+        .replaceAll('{{error.status}}', '{{error.httpStatus}}'),
+    };
+  }
+  return { sourceType: 'const', value: raw };
+}
+
+function convertJsonValueToParamMapping(node: unknown): ParamMappingSpec {
+  if (node !== null && typeof node === 'object' && !Array.isArray(node)) {
+    const properties: Record<string, ParamMappingSpec> = {};
+    for (const [k, v] of Object.entries(node)) {
+      properties[k] = convertJsonValueToParamMapping(v);
+    }
+    return { sourceType: 'object', properties };
+  }
+  if (typeof node === 'string') {
+    return convertTemplateStringToParamMapping(node);
+  }
+  return { sourceType: 'const', value: structuredClone(node) };
+}
+
+function buildJsonTemplateBodyMapping(bodyTemplate: string | undefined): ParamMappingSpec {
+  if (!bodyTemplate || !bodyTemplate.trim()) {
+    return { sourceType: 'object', properties: {} };
+  }
+  try {
+    const parsed = JSON.parse(bodyTemplate);
+    return convertJsonValueToParamMapping(parsed);
+  } catch {
+    return { sourceType: 'object', properties: {} };
+  }
+}
+
+export function buildApiResponseConfig(apiResponseTemplate?: ApiResponseTemplateSpec | null): {
+  statusCode: ParamMappingSpec;
+  contentType: string;
+  bodyMode: 'json' | 'raw' | 'binary' | 'empty';
+  headers: Record<string, ParamMappingSpec>;
+  body: ParamMappingSpec;
+} {
+  const template = apiResponseTemplate ?? DEFAULT_API_RESPONSE_TEMPLATE;
+  if (!template.enabled) {
+    return {
+      statusCode: { sourceType: 'const', value: 200 },
+      contentType: 'application/json',
+      bodyMode: 'json',
+      headers: {},
+      body: {
+        sourceType: 'object',
+        properties: {
+          ok: { sourceType: 'const', value: true },
+        },
+      },
+    };
+  }
+
+  const statusCode =
+    Number.isInteger(template.httpStatus) && template.httpStatus >= 100 && template.httpStatus <= 599
+      ? template.httpStatus
+      : 200;
+  const contentType = template.contentType?.trim() || 'application/json';
+  const isJson = contentType.toLowerCase().includes('json');
+
+  return {
+    statusCode: { sourceType: 'const', value: statusCode },
+    contentType,
+    bodyMode: isJson ? 'json' : 'raw',
+    headers: {},
+    body: isJson
+      ? buildJsonTemplateBodyMapping(template.bodyTemplate)
+      : convertTemplateStringToParamMapping(template.bodyTemplate ?? ''),
+  };
+}
+
+export function buildThrowErrorConfig(errorTemplate?: ErrorTemplateSpec | null): {
+  errorCode: string;
+  httpStatusCode: number;
+  contentType: string;
+  bodyMode: 'json' | 'raw' | 'binary' | 'empty';
+  headers: Record<string, ParamMappingSpec>;
+  body: ParamMappingSpec;
+  message: ParamMappingSpec;
+  retryable: boolean;
+} {
+  const template = errorTemplate ?? DEFAULT_ERROR_RESPONSE_TEMPLATE;
+  const httpStatusCode =
+    Number.isInteger(template.forceHttpStatus) && template.forceHttpStatus! >= 100 && template.forceHttpStatus! <= 599
+      ? template.forceHttpStatus!
+      : 400;
+  const contentType = template.contentType?.trim() || 'application/json';
+  const isJson = contentType.toLowerCase().includes('json');
+
+  const body: ParamMappingSpec = !template.enabled
+    ? {
+        sourceType: 'object',
+        properties: {
+          code: { sourceType: 'select', path: 'error.code' },
+          message: { sourceType: 'select', path: 'error.message' },
+          traceId: { sourceType: 'select', path: 'request.traceId' },
+        },
+      }
+    : isJson
+      ? buildJsonTemplateBodyMapping(template.bodyTemplate)
+      : convertTemplateStringToParamMapping(template.bodyTemplate ?? '');
+
+  return {
+    errorCode: 'BIZ_INVALID_PARAM',
+    httpStatusCode,
+    contentType,
+    bodyMode: isJson ? 'json' : 'raw',
+    headers: {},
+    body,
+    message: { sourceType: 'const', value: '业务校验失败' },
+    retryable: false,
+  };
+}
+
 export function createDefaultFlowDsl(params: {
   flowCode: string;
   name: string;
   triggerType: 'api' | 'cron';
   description?: string;
+  apiResponseTemplate?: ApiResponseTemplateSpec | null;
 }): FlowDefinition {
   const isApi = params.triggerType === 'api';
   const normalizedCode = params.flowCode.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -234,7 +423,6 @@ export function createDefaultFlowDsl(params: {
     },
     trigger: isApi
       ? {
-          id: 'api_trigger_1',
           name: 'API 请求',
           type: 'api_trigger',
           config: {
@@ -246,7 +434,6 @@ export function createDefaultFlowDsl(params: {
           },
         }
       : {
-          id: 'cron_trigger_1',
           name: '定时触发',
           type: 'cron_trigger',
           config: {
@@ -263,27 +450,18 @@ export function createDefaultFlowDsl(params: {
     steps: [],
     response: isApi
       ? {
-          id: 'api_response_1',
           name: '返回数据',
           type: 'api_response',
-          config: {
-            statusCode: { sourceType: 'const', value: 200 },
-            contentType: 'application/json',
-            bodyMode: 'json',
-            headers: {},
-            body: {
-              sourceType: 'object',
-              properties: {
-                ok: { sourceType: 'const', value: true },
-              },
-            },
-          },
+          config: buildApiResponseConfig(params.apiResponseTemplate),
         }
       : null,
   };
 }
 
-export function createFlowEditorTemplate(triggerType?: 'api' | 'cron'): FlowDefinition {
+export function createFlowEditorTemplate(
+  triggerType?: 'api' | 'cron',
+  apiResponseTemplate?: ApiResponseTemplateSpec | null,
+): FlowDefinition {
   const settings = {
     timeoutMs: 30000,
     traceMode: 'all' as const,
@@ -304,7 +482,6 @@ export function createFlowEditorTemplate(triggerType?: 'api' | 'cron'): FlowDefi
       description: '',
       settings,
       trigger: {
-        id: 'cron_trigger_1',
         name: '',
         type: 'cron_trigger',
         config: {
@@ -333,7 +510,6 @@ export function createFlowEditorTemplate(triggerType?: 'api' | 'cron'): FlowDefi
     description: '',
     settings,
     trigger: {
-      id: isSelectedApi ? 'api_trigger_1' : 'trigger_1',
       name: '',
       type: 'api_trigger',
       config: {
@@ -351,21 +527,9 @@ export function createFlowEditorTemplate(triggerType?: 'api' | 'cron'): FlowDefi
     steps: [],
     response: isSelectedApi
       ? {
-          id: 'api_response_1',
           name: '返回数据',
           type: 'api_response',
-          config: {
-            statusCode: { sourceType: 'const', value: 200 },
-            contentType: 'application/json',
-            bodyMode: 'json',
-            headers: {},
-            body: {
-              sourceType: 'object',
-              properties: {
-                ok: { sourceType: 'const', value: true },
-              },
-            },
-          },
+          config: buildApiResponseConfig(apiResponseTemplate),
         }
       : null,
   };
@@ -440,7 +604,7 @@ export function toConnectionDto(record: StoredConnectionRecord, includeActions =
     ...structuredClone(record.meta),
     secrets,
     actionCount: record.actions.length,
-    ...(includeActions ? { actions: structuredClone(record.actions) } : {}),
+    ...(includeActions ? { actions: structuredClone(record.actions) as ConnectionActionDto[] } : {}),
   };
 }
 
@@ -502,11 +666,15 @@ export function toExecutionSummary(detail: ExecutionDetailDto): ExecutionSummary
   };
 }
 
-export function parseIfMatch(headerValue?: string): number | null {
-  if (!headerValue) return null;
-  const cleaned = headerValue.trim().replace(/^W\//i, '').replace(/^"|"$/g, '').replace(/^v/i, '');
-  const parsed = Number.parseInt(cleaned, 10);
-  return Number.isFinite(parsed) ? parsed : null;
+export function parseIfMatch(headerValue?: string): { present: boolean; valid: boolean; rowVersion: number | null } {
+  const raw = headerValue?.trim() ?? '';
+  if (!raw) return { present: false, valid: true, rowVersion: null };
+  const match = /^(?:[Ww]\/)?"[Vv](\d+)"$/.exec(raw);
+  if (!match) return { present: true, valid: false, rowVersion: null };
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed)
+    ? { present: true, valid: true, rowVersion: parsed }
+    : { present: true, valid: false, rowVersion: null };
 }
 
 export function appendAudit(
@@ -543,17 +711,7 @@ export function collectConnectionReferences(
   const scanDsl = (flow: StoredFlowRecord, dsl: FlowDefinition, scope: 'draft' | 'published') => {
     const walk = (nodes: FlowNode[]) => {
       for (const n of nodes) {
-        if (n.type === 'http_request' && n.config.connectionCode === connectionCode) {
-          refs.push({
-            sourceType: 'flow',
-            sourceId: flow.flowId,
-            sourceCode: flow.code,
-            sourceName: flow.name,
-            scope,
-            targetType: 'connection',
-            targetKey: connectionCode,
-          });
-        } else if (n.type === 'connector_invoke' && n.config.connectionCode === connectionCode) {
+        if (n.type === 'connector_invoke' && n.config.connectionCode === connectionCode) {
           refs.push({
             sourceType: 'flow',
             sourceId: flow.flowId,
@@ -567,16 +725,6 @@ export function collectConnectionReferences(
                 : connectionCode,
           });
         } else if (n.type === 'db_transaction' && n.config.connectionCode === connectionCode) {
-          refs.push({
-            sourceType: 'flow',
-            sourceId: flow.flowId,
-            sourceCode: flow.code,
-            sourceName: flow.name,
-            scope,
-            targetType: 'connection',
-            targetKey: connectionCode,
-          });
-        } else if (n.type === 'cache_op' && n.config.connectionCode === connectionCode) {
           refs.push({
             sourceType: 'flow',
             sourceId: flow.flowId,
@@ -622,7 +770,7 @@ function countAllNodes(dsl: FlowDefinition): number {
   const walk = (nodes: FlowNode[]) => {
     for (const n of nodes) {
       count += 1;
-      for (const list of getChildStepArrays(n)) walk(list);
+      for (const slot of getChildStepSlots(n, n.name)) walk(slot.steps);
     }
   };
   walk(dsl.steps);
@@ -631,38 +779,41 @@ function countAllNodes(dsl: FlowDefinition): number {
 
 export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
   const diags: ValidationDiagnostic[] = [];
-  const seenIds = new Set<string>();
-  const idRe = /^[a-zA-Z][a-zA-Z0-9_]{1,63}$/;
+  const seenPaths = new Set<string>();
 
-  const checkId = (node: FlowNode) => {
-    if (!idRe.test(node.id)) {
+  const checkPath = (node: FlowNode, parentPath: string | null): string => {
+    const nodePath = combineNodePath(parentPath, node.name);
+    const segErr = validateNodeNameSegment(node.name);
+    if (segErr) {
       diags.push({
         severity: 'error',
-        nodeId: node.id,
-        fieldPath: 'id',
-        code: 'DSL_INVALID_NODE_ID',
-        message: `节点 ID "${node.id}" 须匹配 ^[a-zA-Z][a-zA-Z0-9_]{1,63}$`,
+        nodeId: nodePath,
+        fieldPath: 'name',
+        code: 'FLOW_DSL_INVALID',
+        message: segErr,
       });
-    }
-    if (seenIds.has(node.id)) {
+    } else if (seenPaths.has(nodePath)) {
       diags.push({
         severity: 'error',
-        nodeId: node.id,
-        fieldPath: 'id',
-        code: 'DSL_DUPLICATE_NODE_ID',
-        message: `节点 ID "${node.id}" 重复`,
+        nodeId: nodePath,
+        fieldPath: 'name',
+        code: 'FLOW_DSL_INVALID',
+        message: `节点路径 "${nodePath}" 在当前作用域重复`,
       });
     }
-    seenIds.add(node.id);
+    seenPaths.add(nodePath);
+    return nodePath;
   };
 
-  checkId(dsl.trigger);
+  if (dsl.trigger.name.trim()) {
+    checkPath(dsl.trigger, null);
+  }
   if (dsl.trigger.type === 'api_trigger') {
     const p = dsl.trigger.config.path || '';
     if (!p.startsWith('/')) {
       diags.push({
         severity: 'error',
-        nodeId: dsl.trigger.id,
+        nodeId: dsl.trigger.name,
         fieldPath: 'config.path',
         code: 'DSL_INVALID_PATH',
         message: '请求路径必须以 / 开头',
@@ -671,7 +822,7 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
     if (p.startsWith('/api-center') || p.startsWith('/health')) {
       diags.push({
         severity: 'error',
-        nodeId: dsl.trigger.id,
+        nodeId: dsl.trigger.name,
         fieldPath: 'config.path',
         code: 'DSL_RESERVED_PATH',
         message: '路径不能使用保留前缀 /api-center 或 /health',
@@ -680,7 +831,7 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
     if (p.includes('..')) {
       diags.push({
         severity: 'error',
-        nodeId: dsl.trigger.id,
+        nodeId: dsl.trigger.name,
         fieldPath: 'config.path',
         code: 'DSL_INVALID_PATH',
         message: '路径不能包含 ".."',
@@ -691,7 +842,7 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
     if (parts.length < 5 || parts.length > 6) {
       diags.push({
         severity: 'error',
-        nodeId: dsl.trigger.id,
+        nodeId: dsl.trigger.name,
         fieldPath: 'config.cronExpression',
         code: 'DSL_INVALID_CRON',
         message: 'Cron 表达式须为 5 位或 6 位',
@@ -699,10 +850,11 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
     }
   }
 
-  if (dsl.response) checkId(dsl.response);
+  if (dsl.response) checkPath(dsl.response, null);
 
   const walk = (
     nodes: FlowNode[],
+    parentPath: string | null,
     depth: number,
     inTx: boolean,
     loopAliases: Set<string>,
@@ -711,14 +863,14 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
     if (depth > (dsl.settings.maxNestingDepth || 16)) {
       diags.push({
         severity: 'error',
-        nodeId: nodes[0]?.id ?? dsl.trigger.id,
+        nodeId: nodes[0] ? combineNodePath(parentPath, nodes[0].name) : dsl.trigger.name,
         code: 'DSL_MAX_DEPTH_EXCEEDED',
         message: `超过最大嵌套深度 ${dsl.settings.maxNestingDepth}`,
       });
     }
     const localVars = new Set(declaredVars);
     for (const node of nodes) {
-      checkId(node);
+      const nodePath = checkPath(node, parentPath);
       if (node.disabled) continue;
 
       if (node.type === 'var_declare') {
@@ -727,21 +879,21 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
           if (!varName || !IDENTIFIER_RE.test(varName)) {
             diags.push({
               severity: 'error',
-              nodeId: node.id,
+              nodeId: nodePath,
               code: 'DSL_INVALID_VAR_NAME',
               message: `变量名 "${varName}" 不合法`,
             });
-          } else if (varName === '__error') {
+          } else if (varName === 'error') {
             diags.push({
               severity: 'error',
-              nodeId: node.id,
+              nodeId: nodePath,
               code: 'DSL_RESERVED_VAR_NAME',
-              message: '变量名不能使用保留名 __error',
+              message: '变量名不能使用保留名 error',
             });
           } else if (localVars.has(varName)) {
             diags.push({
               severity: 'warning',
-              nodeId: node.id,
+              nodeId: nodePath,
               code: 'DSL_DUPLICATE_VAR',
               message: `变量 "${varName}" 在当前作用域重复声明`,
             });
@@ -754,7 +906,7 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
         if (inTx) {
           diags.push({
             severity: 'error',
-            nodeId: node.id,
+            nodeId: nodePath,
             code: 'DSL_PARALLEL_IN_TX',
             message: 'db_transaction 内严禁嵌套 parallel',
           });
@@ -762,68 +914,61 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
         if (node.config.branches.length < 2) {
           diags.push({
             severity: 'error',
-            nodeId: node.id,
+            nodeId: nodePath,
             code: 'DSL_PARALLEL_BRANCHES',
             message: '并行分支至少需要 2 条支路',
           });
         }
         for (const b of node.config.branches) {
-          walk(b.steps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+          walk(
+            b.steps,
+            combineNodePath(nodePath, getBranchPathSegment(node, b)),
+            depth + 1,
+            inTx,
+            new Set(loopAliases),
+            new Set(localVars),
+          );
         }
       } else if (node.type === 'condition') {
         for (const b of node.config.branches) {
-          walk(b.steps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+          walk(
+            b.steps,
+            combineNodePath(nodePath, getBranchPathSegment(node, b)),
+            depth + 1,
+            inTx,
+            new Set(loopAliases),
+            new Set(localVars),
+          );
         }
       } else if (node.type === 'foreach') {
         const nextAliases = new Set(loopAliases);
-        if (nextAliases.has(node.config.itemAlias) || nextAliases.has(node.config.indexAlias)) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_LOOP_ALIAS_CONFLICT',
-            message: `循环别名 ${node.config.itemAlias}/${node.config.indexAlias} 与外层循环冲突`,
-          });
-        }
-        nextAliases.add(node.config.itemAlias);
-        nextAliases.add(node.config.indexAlias);
-        walk(node.config.steps, depth + 1, inTx, nextAliases, new Set(localVars));
-      } else if (node.type === 'while') {
-        const nextAliases = new Set(loopAliases);
-        if (nextAliases.has(node.config.indexAlias)) {
-          diags.push({
-            severity: 'error',
-            nodeId: node.id,
-            code: 'DSL_LOOP_ALIAS_CONFLICT',
-            message: `循环索引别名 ${node.config.indexAlias} 与外层循环冲突`,
-          });
-        }
-        nextAliases.add(node.config.indexAlias);
-        walk(node.config.steps, depth + 1, inTx, nextAliases, new Set(localVars));
+        nextAliases.add(node.config.itemAlias || 'item');
+        nextAliases.add(node.config.indexAlias || 'index');
+        walk(node.config.steps, nodePath, depth + 1, inTx, nextAliases, new Set(localVars));
       } else if (node.type === 'try_catch') {
-        walk(node.config.trySteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-        walk(node.config.catchSteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
-        walk(node.config.finallySteps, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+        walk(node.config.trySteps, combineNodePath(nodePath, 'try'), depth + 1, inTx, new Set(loopAliases), new Set(localVars));
+        walk(node.config.catchSteps, combineNodePath(nodePath, 'catch'), depth + 1, inTx, new Set(loopAliases), new Set(localVars));
       } else if (node.type === 'db_transaction') {
         if (!node.config.connectionCode) {
           diags.push({
             severity: 'error',
-            nodeId: node.id,
+            nodeId: nodePath,
             code: 'DSL_MISSING_CONNECTION',
             message: '数据库事务必须绑定读写数据库连接',
           });
         }
-        walk(node.config.steps, depth + 1, true, new Set(loopAliases), new Set(localVars));
+        walk(node.config.steps, nodePath, depth + 1, true, new Set(loopAliases), new Set(localVars));
       }
     }
   };
 
-  walk(dsl.steps, 1, false, new Set(), new Set());
+  walk(dsl.steps, null, 1, false, new Set(), new Set());
 
   const total = countAllNodes(dsl);
   if (total > (dsl.settings.maxNodeCount || 200)) {
     diags.push({
       severity: 'error',
-      nodeId: dsl.trigger.id,
+      nodeId: dsl.trigger.name,
       code: 'DSL_MAX_NODES_EXCEEDED',
       message: `节点总数 ${total} 超过上限 ${dsl.settings.maxNodeCount}`,
     });
@@ -836,15 +981,27 @@ export function validateFlowWithStore(
   store: ApiCenterStore,
   dsl: FlowDefinition,
 ): ValidationDiagnostic[] {
+  if (!dsl.trigger) {
+    return [
+      {
+        severity: 'error',
+        nodeId: 'trigger',
+        fieldPath: 'trigger',
+        code: 'FLOW_DSL_INVALID',
+        message: '编排缺少 trigger 入口节点。',
+      },
+    ];
+  }
   const diags = validateFlowDsl(dsl);
   const connCodes = new Set(store.connections.map((c) => c.meta.code));
-  const walk = (nodes: FlowNode[]) => {
+  const walk = (nodes: FlowNode[], parentPath: string | null) => {
     for (const n of nodes) {
       if (n.disabled) continue;
+      const nodePath = combineNodePath(parentPath, n.name);
       if (n.type === 'connector_invoke' && n.config.connectionCode && !connCodes.has(n.config.connectionCode)) {
         diags.push({
           severity: 'error',
-          nodeId: n.id,
+          nodeId: nodePath,
           fieldPath: 'config.connectionCode',
           code: 'DSL_CONNECTION_NOT_FOUND',
           message: `引用的连接 "${n.config.connectionCode}" 不存在`,
@@ -853,51 +1010,53 @@ export function validateFlowWithStore(
       if (n.type === 'db_transaction' && n.config.connectionCode && !connCodes.has(n.config.connectionCode)) {
         diags.push({
           severity: 'error',
-          nodeId: n.id,
+          nodeId: nodePath,
           fieldPath: 'config.connectionCode',
           code: 'DSL_CONNECTION_NOT_FOUND',
           message: `数据库事务引用的连接 "${n.config.connectionCode}" 不存在`,
         });
       }
-      for (const childList of getChildStepArrays(n)) walk(childList);
+      for (const slot of getChildStepSlots(n, nodePath)) walk(slot.steps, slot.segmentPath);
     }
   };
-  walk(dsl.steps);
+  walk(dsl.steps, null);
   return diags;
 }
 
 function flattenNodesWithScope(dsl: FlowDefinition): Map<string, { node: FlowNode; scopePath: string }> {
   const map = new Map<string, { node: FlowNode; scopePath: string }>();
-  map.set(dsl.trigger.id, { node: dsl.trigger, scopePath: `root/${dsl.trigger.id}` });
-  const walk = (nodes: FlowNode[], parentScope: string) => {
+  map.set(dsl.trigger.name, { node: dsl.trigger, scopePath: `root/${dsl.trigger.name}` });
+  const walk = (nodes: FlowNode[], parentPath: string | null, parentScope: string) => {
     for (const n of nodes) {
-      const sp = `${parentScope}/${n.id}`;
-      map.set(n.id, { node: n, scopePath: sp });
+      const nodePath = combineNodePath(parentPath, n.name);
+      const sp = `${parentScope}/${n.name}`;
+      map.set(nodePath, { node: n, scopePath: sp });
       switch (n.type) {
         case 'condition':
         case 'parallel':
-          for (const b of n.config.branches) walk(b.steps, `${sp}[${b.id}]`);
+          for (const b of n.config.branches) {
+            const seg = getBranchPathSegment(n, b);
+            walk(b.steps, combineNodePath(nodePath, seg), `${sp}[${seg}]`);
+          }
           break;
         case 'foreach':
-        case 'while':
-          walk(n.config.steps, `${sp}[0]`);
+          walk(n.config.steps, nodePath, `${sp}[0]`);
           break;
         case 'try_catch':
-          walk(n.config.trySteps, `${sp}[try]`);
-          walk(n.config.catchSteps, `${sp}[catch]`);
-          walk(n.config.finallySteps, `${sp}[finally]`);
+          walk(n.config.trySteps, combineNodePath(nodePath, 'try'), `${sp}[try]`);
+          walk(n.config.catchSteps, combineNodePath(nodePath, 'catch'), `${sp}[catch]`);
           break;
         case 'db_transaction':
-          walk(n.config.steps, `${sp}[tx]`);
+          walk(n.config.steps, nodePath, `${sp}[tx]`);
           break;
         default:
           break;
       }
     }
   };
-  walk(dsl.steps, 'root');
+  walk(dsl.steps, null, 'root');
   if (dsl.response) {
-    map.set(dsl.response.id, { node: dsl.response, scopePath: `root/${dsl.response.id}` });
+    map.set(dsl.response.name, { node: dsl.response, scopePath: `root/${dsl.response.name}` });
   }
   return map;
 }
@@ -1239,35 +1398,40 @@ export function executeScriptModuleInSandbox(
   };
 }
 
+export function toCronJobDto(flow: StoredFlowRecord): CronJobDto | null {
+  if (!flow.isPublished || flow.triggerType !== 'cron' || !flow.publishedVersion) return null;
+  const ver = flow.versions.find((v) => v.meta.version === flow.publishedVersion);
+  if (!ver || ver.dsl.trigger.type !== 'cron_trigger') return null;
+  const cfg = ver.dsl.trigger.config;
+  let nextFireTime: string | null = null;
+  if (flow.cronEnabled) {
+    try {
+      nextFireTime = previewCronNextRuns(cfg.cronExpression, 1)[0] ?? null;
+    } catch {
+      nextFireTime = null;
+    }
+  }
+  return {
+    flowId: flow.flowId,
+    flowCode: flow.code,
+    flowName: flow.name,
+    publishedVersion: flow.publishedVersion,
+    cronExpression: cfg.cronExpression,
+    timeZone: cfg.timeZone,
+    cronEnabled: flow.cronEnabled,
+    concurrencyPolicy: cfg.concurrencyPolicy,
+    nextFireTime,
+    lastFireTime: flow.lastCronFireTime,
+    lastStatus: flow.lastCronStatus,
+    runningExecutions: [],
+  };
+}
+
 export function buildCronJobs(store: ApiCenterStore): CronJobDto[] {
   const jobs: CronJobDto[] = [];
   for (const flow of store.flows) {
-    if (!flow.isPublished || flow.triggerType !== 'cron' || !flow.publishedVersion) continue;
-    const ver = flow.versions.find((v) => v.meta.version === flow.publishedVersion);
-    if (!ver || ver.dsl.trigger.type !== 'cron_trigger') continue;
-    const cfg = ver.dsl.trigger.config;
-    let nextFireTime: string | null = null;
-    if (flow.cronEnabled) {
-      try {
-        nextFireTime = previewCronNextRuns(cfg.cronExpression, 1)[0] ?? null;
-      } catch {
-        nextFireTime = null;
-      }
-    }
-    jobs.push({
-      flowId: flow.flowId,
-      flowCode: flow.code,
-      flowName: flow.name,
-      publishedVersion: flow.publishedVersion,
-      cronExpression: cfg.cronExpression,
-      timeZone: cfg.timeZone,
-      cronEnabled: flow.cronEnabled,
-      concurrencyPolicy: cfg.concurrencyPolicy,
-      nextFireTime,
-      lastFireTime: flow.lastCronFireTime,
-      lastStatus: flow.lastCronStatus,
-      runningExecutions: [],
-    });
+    const dto = toCronJobDto(flow);
+    if (dto) jobs.push(dto);
   }
   return jobs;
 }
@@ -1287,10 +1451,10 @@ export function synthesizeCronExecution(flow: StoredFlowRecord): ExecutionDetail
   nodes.push({
     seqNo: seqNo++,
     parentSeqNo: null,
-    nodeId: dsl.trigger.id,
+    nodeId: dsl.trigger.name,
     nodeType: dsl.trigger.type,
     nodeName: dsl.trigger.name,
-    scopePath: `root/${dsl.trigger.id}`,
+    scopePath: 'root',
     iterationIndex: null,
     attempt: 1,
     status: 'succeeded',
@@ -1308,42 +1472,47 @@ export function synthesizeCronExecution(flow: StoredFlowRecord): ExecutionDetail
   const walk = (list: FlowNode[], parentScope: string, parentSeq: number | null) => {
     for (const node of list) {
       if (node.disabled) continue;
-      const scopePath = `${parentScope}/${node.id}`;
       const mySeq = seqNo++;
-      const dur = node.type === 'connector_invoke' || node.type === 'http_request' ? 28 : 9;
+      const dur = node.type === 'connector_invoke' ? 28 : 9;
       const recTime = new Date(now.getTime() + elapsedMs).toISOString();
       nodes.push({
         seqNo: mySeq,
         parentSeqNo: parentSeq,
-        nodeId: node.id,
+        nodeId: node.name,
         nodeType: node.type,
         nodeName: node.name,
-        scopePath,
+        scopePath: parentScope,
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
         startedAt: recTime,
         durationMs: dur,
         truncated: false,
-        input: { nodeId: node.id },
+        input: { nodeId: node.name },
         output:
           node.type === 'foreach'
             ? { totalCount: 2, completedCount: 2 }
-            : node.type === 'cache_op'
-              ? { ok: true, key: 'sync:latest' }
-              : { ok: true, processedRows: 2 },
+            : { ok: true, processedRows: 2 },
         meta: { nodeType: node.type },
         logs: [{ level: 'info', message: `节点 ${node.name} 执行完成`, timestamp: recTime }],
         error: null,
       });
       elapsedMs += dur;
 
+      const childScope = `${parentScope}/${node.name}`;
       if (node.type === 'foreach') {
-        walk(node.config.steps, `${scopePath}[0]`, mySeq);
+        walk(node.config.steps, `${childScope}[0]`, mySeq);
       } else if (node.type === 'condition' && node.config.branches[0]) {
-        walk(node.config.branches[0].steps, `${scopePath}[${node.config.branches[0].id}]`, mySeq);
+        walk(node.config.branches[0].steps, `${childScope}[${getBranchPathSegment(node, node.config.branches[0])}]`, mySeq);
+      } else if (node.type === 'parallel') {
+        for (const b of node.config.branches) {
+          walk(b.steps, `${childScope}[${getBranchPathSegment(node, b)}]`, mySeq);
+        }
+      } else if (node.type === 'try_catch') {
+        walk(node.config.trySteps, `${childScope}[try]`, mySeq);
+        walk(node.config.catchSteps, `${childScope}[catch]`, mySeq);
       } else if (node.type === 'db_transaction') {
-        walk(node.config.steps, `${scopePath}[tx]`, mySeq);
+        walk(node.config.steps, `${childScope}[tx]`, mySeq);
       }
     }
   };
@@ -1396,7 +1565,6 @@ export function createInitialStore(): ApiCenterStore {
       maxExecutedSteps: 2000,
     },
     trigger: {
-      id: 'api_trigger_1',
       name: 'API 请求',
       type: 'api_trigger',
       config: {
@@ -1412,7 +1580,6 @@ export function createInitialStore(): ApiCenterStore {
     },
     steps: [
       {
-        id: 'var_declare_1',
         name: '初始化查询参数',
         type: 'var_declare',
         config: {
@@ -1426,7 +1593,6 @@ export function createInitialStore(): ApiCenterStore {
         },
       },
       {
-        id: 'connector_invoke_1',
         name: '查询 ERP 订单表',
         type: 'connector_invoke',
         config: {
@@ -1451,34 +1617,8 @@ export function createInitialStore(): ApiCenterStore {
           },
         },
       },
-      {
-        id: 'json_transform_1',
-        name: '聚合订单汇总结构',
-        type: 'json_transform',
-        config: {
-          mode: 'mapping',
-          targetSchema: {
-            type: 'object',
-            properties: {
-              userId: { type: 'string' },
-              orderCount: { type: 'integer' },
-              totalAmount: { type: 'number' },
-              items: { type: 'array' },
-            },
-          },
-          mapping: {
-            sourceType: 'object',
-            properties: {
-              userId: { sourceType: 'select', path: 'request.path.userId' },
-              totalAmount: { sourceType: 'select', path: 'steps.connector_invoke_1.output.totalAmount' },
-              items: { sourceType: 'select', path: 'steps.connector_invoke_1.output.rows' },
-            },
-          },
-        },
-      },
     ],
     response: {
-      id: 'api_response_1',
       name: '返回数据',
       type: 'api_response',
       config: {
@@ -1486,7 +1626,14 @@ export function createInitialStore(): ApiCenterStore {
         contentType: 'application/json',
         bodyMode: 'json',
         headers: { 'X-ApiCenter-Flow': { sourceType: 'const', value: 'get_user_order_summary' } },
-        body: { sourceType: 'select', path: 'steps.json_transform_1.output' },
+        body: {
+          sourceType: 'object',
+          properties: {
+            userId: { sourceType: 'select', path: 'request.path.userId' },
+            totalAmount: { sourceType: 'select', path: "steps['查询 ERP 订单表'].output.totalAmount" },
+            items: { sourceType: 'select', path: "steps['查询 ERP 订单表'].output.rows" },
+          },
+        },
       },
     },
   };
@@ -1508,7 +1655,6 @@ export function createInitialStore(): ApiCenterStore {
       maxExecutedSteps: 2000,
     },
     trigger: {
-      id: 'cron_trigger_1',
       name: '定时触发',
       type: 'cron_trigger',
       config: {
@@ -1524,7 +1670,6 @@ export function createInitialStore(): ApiCenterStore {
     },
     steps: [
       {
-        id: 'connector_invoke_sync',
         name: '拉取增量订单',
         type: 'connector_invoke',
         config: {
@@ -1537,16 +1682,19 @@ export function createInitialStore(): ApiCenterStore {
         },
       },
       {
-        id: 'cache_op_sync',
         name: '更新最新同步时间',
-        type: 'cache_op',
+        type: 'connector_invoke',
         config: {
+          mode: 'action',
           connectionCode: 'shared_redis',
-          operation: 'set',
-          key: { sourceType: 'const', value: 'erp:orders:last_sync' },
-          value: { sourceType: 'select', path: 'trigger.fireTime' },
-          serialization: 'json',
-          ttlSeconds: 3600,
+          actionCode: 'set',
+          settings: {},
+          inputs: {
+            params: {
+              key: { sourceType: 'const', value: 'erp:orders:last_sync' },
+              value: { sourceType: 'select', path: 'trigger.fireTime' },
+            },
+          },
         },
       },
     ],
@@ -1794,10 +1942,10 @@ module.exports = { formatOrderSummary };`;
       {
         seqNo: 1,
         parentSeqNo: null,
-        nodeId: 'api_trigger_1',
+        nodeId: 'API 请求',
         nodeType: 'api_trigger',
         nodeName: 'API 请求',
-        scopePath: 'root/api_trigger_1',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1813,10 +1961,10 @@ module.exports = { formatOrderSummary };`;
       {
         seqNo: 2,
         parentSeqNo: null,
-        nodeId: 'var_declare_1',
+        nodeId: '初始化查询参数',
         nodeType: 'var_declare',
         nodeName: '初始化查询参数',
-        scopePath: 'root/var_declare_1',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1832,10 +1980,10 @@ module.exports = { formatOrderSummary };`;
       {
         seqNo: 3,
         parentSeqNo: null,
-        nodeId: 'connector_invoke_1',
+        nodeId: '查询 ERP 订单表',
         nodeType: 'connector_invoke',
         nodeName: '查询 ERP 订单表',
-        scopePath: 'root/connector_invoke_1',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1857,10 +2005,10 @@ module.exports = { formatOrderSummary };`;
       {
         seqNo: 4,
         parentSeqNo: null,
-        nodeId: 'json_transform_1',
-        nodeType: 'json_transform',
-        nodeName: '聚合订单汇总结构',
-        scopePath: 'root/json_transform_1',
+        nodeId: '返回数据',
+        nodeType: 'api_response',
+        nodeName: '返回数据',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1886,7 +2034,7 @@ module.exports = { formatOrderSummary };`;
         nodeId: 'api_response_1',
         nodeType: 'api_response',
         nodeName: '返回数据',
-        scopePath: 'root/api_response_1',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1927,7 +2075,7 @@ module.exports = { formatOrderSummary };`;
         nodeId: 'cron_trigger_1',
         nodeType: 'cron_trigger',
         nodeName: '定时触发',
-        scopePath: 'root/cron_trigger_1',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1946,7 +2094,7 @@ module.exports = { formatOrderSummary };`;
         nodeId: 'connector_invoke_sync',
         nodeType: 'connector_invoke',
         nodeName: '拉取增量订单',
-        scopePath: 'root/connector_invoke_sync',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1962,10 +2110,10 @@ module.exports = { formatOrderSummary };`;
       {
         seqNo: 3,
         parentSeqNo: null,
-        nodeId: 'cache_op_sync',
-        nodeType: 'cache_op',
+        nodeId: 'connector_invoke_cache_sync',
+        nodeType: 'connector_invoke',
         nodeName: '更新最新同步时间',
-        scopePath: 'root/cache_op_sync',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -1974,7 +2122,7 @@ module.exports = { formatOrderSummary };`;
         truncated: false,
         input: { key: 'erp:orders:last_sync' },
         output: { ok: true },
-        meta: { connectionCode: 'shared_redis', operation: 'set' },
+        meta: { connectionCode: 'shared_redis', actionCode: 'set' },
         logs: [],
         error: null,
       },
@@ -1985,77 +2133,134 @@ module.exports = { formatOrderSummary };`;
     nodeDescriptors: [
       {
         type: 'api_trigger',
-        label: 'HTTP 接口',
+        label: 'API 请求',
+        displayName: 'API 请求',
         category: 'entry',
         categoryLabel: '出入口',
-        description: '对外暴露动态 HTTP 路由，接收请求参数与请求体，执行编排并返回响应数据',
+        description: 'HTTP API 入口触发器：配置路由、鉴权、参数、Body Schema、CORS 与自定义错误模板。',
         isContainer: false,
         isAnchored: true,
+        isSystemFixed: true,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api'],
+        defaultConfig: {
+          method: 'POST',
+          path: '/api/example',
+          auth: { type: 'oauth2', requiredScopes: [] },
+          cors: {
+            enabled: false,
+            allowedOrigins: ['*'],
+            allowedMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+            allowedHeaders: ['Content-Type', 'Authorization'],
+            exposedHeaders: ['X-Trace-Id'],
+            allowCredentials: false,
+            maxAgeSeconds: 600,
+          },
+          errorTemplate: {
+            enabled: false,
+            forceHttpStatus: null,
+            contentType: 'application/json',
+            bodyTemplate: '',
+          },
+          parameters: [],
+          body: {
+            mode: 'raw',
+            contentType: 'application/json',
+            maxBytes: 2097152,
+            schema: { type: 'object', properties: {} },
+          },
+        },
       },
       {
         type: 'cron_trigger',
-        label: 'Cron 定时任务',
+        label: '定时触发',
+        displayName: '定时触发',
         category: 'entry',
         categoryLabel: '出入口',
-        description: '按 Cron 表达式周期自动调度执行，适用于数据同步、定时清理与巡检任务',
+        description: 'Cron 定时调度入口：配置 5/6 位 Cron 表达式、IANA 时区、并发与补跑策略及静态入参。',
         isContainer: false,
         isAnchored: true,
+        isSystemFixed: true,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['cron'],
+        defaultConfig: {
+          cronExpression: '0 */15 * * * *',
+          timeZone: 'Asia/Shanghai',
+          enabled: true,
+          concurrencyPolicy: 'skip',
+          maxQueueSize: 10,
+          maxConcurrency: 4,
+          misfirePolicy: 'ignore',
+          misfireGraceSeconds: 60,
+          retryOnFailure: { maxAttempts: 0, delaySeconds: 30 },
+          staticInputSchema: { type: 'object', properties: {} },
+          staticInput: {},
+        },
       },
       {
         type: 'api_response',
         label: '返回数据',
+        displayName: '返回数据',
         category: 'entry',
         categoryLabel: '出入口',
-        description: 'API 最终响应出口',
+        description: 'API 默认出口节点：组装 HTTP 状态码、响应头与响应体（json / raw / binary / empty）。',
         isContainer: false,
         isAnchored: true,
+        isSystemFixed: true,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api'],
+        defaultConfig: {
+          statusCode: { sourceType: 'const', value: 200 },
+          contentType: 'application/json',
+          bodyMode: 'json',
+          headers: {},
+          body: { sourceType: 'object', properties: { ok: { sourceType: 'const', value: true } } },
+        },
       },
       {
         type: 'var_declare',
         label: '创建变量',
+        displayName: '创建变量',
         category: 'data',
         categoryLabel: '变量与数据',
-        description: '以对象树形式声明流程变量属性',
+        description: '以对象属性结构声明编排变量，支持嵌套对象/数组 Schema 与默认值。',
         isContainer: false,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
-          schema: {
-            type: 'object',
-            properties: {},
-          },
+          schema: { type: 'object', properties: {} },
         },
       },
       {
         type: 'var_assign',
         label: '设置变量',
+        displayName: '设置变量',
         category: 'data',
         categoryLabel: '变量与数据',
-        description: '更新已声明变量或嵌套子路径',
+        description: '按序更新已声明变量或其点分嵌套子路径与数组元素。',
         isContainer: false,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
-          assignments: [
-            {
-              targetPath: '',
-              value: { sourceType: 'const', value: '' },
-            },
-          ],
+          assignments: [{ targetPath: '', value: { sourceType: 'const', value: '' } }],
         },
       },
       {
         type: 'list_op',
         label: '数组操作',
+        displayName: '数组操作',
         category: 'data',
         categoryLabel: '变量与数据',
-        description: 'filter / map / distinct / sort / slice 等 9 种算子',
+        description: '非破坏性执行 filter / map / distinct / concat / slice / first / last / count / sort 9 类数组算子。',
         isContainer: false,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
           source: { sourceType: 'const', value: [] },
           operation: 'filter',
@@ -2065,29 +2270,17 @@ module.exports = { formatOrderSummary };`;
         },
       },
       {
-        type: 'json_transform',
-        label: '数据映射',
-        category: 'data',
-        categoryLabel: '变量与数据',
-        description: 'JSON 结构化映射、解析与序列化',
-        isContainer: false,
-        isAnchored: false,
-        supportsErrorPolicy: true,
-        defaultConfig: {
-          mode: 'mapping',
-          targetSchema: { type: 'object', properties: {} },
-          mapping: { sourceType: 'object', properties: {} },
-        },
-      },
-      {
         type: 'condition',
         label: '条件分支',
+        displayName: '条件分支',
         category: 'control',
         categoryLabel: '流程控制',
-        description: '多分支条件判断与默认兜底分支',
+        description: '顺序评估条件分支（基于可视化规则匹配），命中首条执行。',
         isContainer: true,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
           branches: [
             {
@@ -2096,12 +2289,7 @@ module.exports = { formatOrderSummary };`;
               isDefault: false,
               mode: 'rules',
               logic: 'and',
-              rules: [
-                {
-                  left: { sourceType: 'const', value: '' },
-                  operator: 'is_not_empty',
-                },
-              ],
+              rules: [{ left: { sourceType: 'const', value: '' }, operator: 'is_not_empty' }],
               steps: [],
             },
             {
@@ -2117,48 +2305,35 @@ module.exports = { formatOrderSummary };`;
       {
         type: 'foreach',
         label: '遍历循环',
+        displayName: '遍历循环',
         category: 'control',
         categoryLabel: '流程控制',
-        description: '遍历数组并注入顶层 item / index 别名',
+        description: '数组遍历容器，自动向顶层作用域注入 item 与 index。',
         isContainer: true,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
           source: { sourceType: 'const', value: [] },
           itemAlias: 'item',
           indexAlias: 'index',
-          maxIterations: 1000,
-          steps: [],
-        },
-      },
-      {
-        type: 'while',
-        label: '条件循环',
-        category: 'control',
-        categoryLabel: '流程控制',
-        description: '按布尔表达式循环，内置最大次数防死循环',
-        isContainer: true,
-        isAnchored: false,
-        supportsErrorPolicy: false,
-        defaultConfig: {
-          conditionExpr: 'iterIndex < 3',
-          indexAlias: 'iterIndex',
-          maxIterations: 100,
-          onMaxIterations: 'break',
           steps: [],
         },
       },
       {
         type: 'parallel',
         label: '并行分支',
+        displayName: '并行分支',
         category: 'control',
         categoryLabel: '流程控制',
-        description: '多路并发执行并在底部汇合输出',
+        description: '并发执行多条子步骤链，任一失败即终止（fail_fast）。',
         isContainer: true,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
-          failStrategy: 'fail_fast',
           maxConcurrency: 8,
           branches: [
             { id: 'par_1', name: '并行支路 1', steps: [] },
@@ -2169,44 +2344,53 @@ module.exports = { formatOrderSummary };`;
       {
         type: 'try_catch',
         label: '异常捕获',
+        displayName: '异常捕获',
         category: 'control',
         categoryLabel: '流程控制',
-        description: 'try / catch / finally 分区容错与 vars.__error',
+        description: '原生 try / catch 异常处理容器，catch 块内自动注入顶层只读上下文 error。',
         isContainer: true,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
-          catchErrorCodes: [],
           trySteps: [],
           catchSteps: [],
-          finallySteps: [],
         },
       },
       {
         type: 'throw_error',
         label: '自定义异常',
+        displayName: '自定义异常',
         category: 'control',
         categoryLabel: '流程控制',
-        description: '主动抛出业务错误码与 HTTP 状态码',
+        description: '主动抛出带业务错误码、HTTP 状态码与公共异常模板响应体的 FlowNodeException。',
         isContainer: false,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
-        defaultConfig: {
-          errorCode: 'BIZ_INVALID_PARAM',
-          httpStatusCode: 400,
-          message: { sourceType: 'const', value: '业务校验失败' },
-          retryable: false,
-        },
+        supportedTriggerTypes: ['api', 'cron'],
+        defaultConfig: buildThrowErrorConfig(null),
       },
       {
         type: 'early_return',
         label: '提前返回',
+        displayName: '提前返回',
         category: 'control',
         categoryLabel: '流程控制',
-        description: 'API 与 Cron 双模式可用的短路返回',
+        description: '无异常短路返回当前编排（API 模式输出响应负载，Cron 模式输出任务摘要）。',
         isContainer: false,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
+        defaultConfig: {
+          statusCode: { sourceType: 'const', value: 200 },
+          contentType: 'application/json',
+          bodyMode: 'json',
+          headers: {},
+          body: { sourceType: 'object', properties: { ok: { sourceType: 'const', value: true } } },
+        },
         defaultConfigByTrigger: {
           api: {
             statusCode: { sourceType: 'const', value: 200 },
@@ -2222,81 +2406,50 @@ module.exports = { formatOrderSummary };`;
         },
       },
       {
-        type: 'http_request',
-        label: 'HTTP 请求',
-        category: 'external',
-        categoryLabel: '外部与事务',
-        description: '直连或复用 HTTP 连接器发起远程调用',
-        isContainer: false,
-        isAnchored: false,
-        supportsErrorPolicy: true,
-        defaultConfig: {
-          connectionCode: null,
-          method: 'GET',
-          url: { sourceType: 'const', value: 'https://httpbin.org/get' },
-          timeoutMs: 10000,
-          failOnHttpError: true,
-          successStatusCodes: [200, 201, 204],
-          headers: {},
-          query: {},
-          bodyMode: 'none',
-          body: null,
-          outputSchema: { type: 'object', properties: {} },
-        },
-      },
-      {
         type: 'connector_invoke',
         label: '调用连接器',
+        displayName: '调用连接器',
         category: 'external',
         categoryLabel: '外部与事务',
-        description: '执行连接器动作或强制参数化内联 SQL',
+        description: '调用连接中心 HTTP/DB 动作，或在数据库模式直写强制参数化 SQL（inline_sql）。',
         isContainer: false,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: true,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
           mode: 'action',
           connectionCode: '',
           actionCode: '',
-          inputs: {},
+          timeoutMs: 15000,
+          failOnHttpError: true,
+          inputs: { path: {}, query: {}, header: {}, body: null, params: {} },
         },
       },
       {
         type: 'db_transaction',
         label: '数据库事务',
+        displayName: '数据库事务',
         category: 'external',
         categoryLabel: '外部与事务',
-        description: 'ACID 事务容器，异常自动回滚',
+        description: '绑定读写数据库连接开启原子事务，自动复用给容器内所有同连接数据库调用。',
         isContainer: true,
         isAnchored: false,
+        isSystemFixed: false,
         supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
         defaultConfig: {
           connectionCode: '',
           isolationLevel: 'read_committed',
+          timeoutMs: 30000,
           steps: [],
-        },
-      },
-      {
-        type: 'cache_op',
-        label: '缓存读写',
-        category: 'external',
-        categoryLabel: '外部与事务',
-        description: 'get / set / del / incr / expire 缓存操作',
-        isContainer: false,
-        isAnchored: false,
-        supportsErrorPolicy: true,
-        defaultConfig: {
-          connectionCode: null,
-          operation: 'get',
-          key: { sourceType: 'script', expression: '`cache:${request.path.tenantCode}`' },
-          serialization: 'json',
-          ttlSeconds: 300,
         },
       },
     ],
     groups: [
-      { groupId: 'grp_core', parentId: null, name: '核心业务接口', sortOrder: 1, flowCount: 1 },
-      { groupId: 'grp_sync', parentId: null, name: '数据同步调度', sortOrder: 2, flowCount: 1 },
-      { groupId: 'grp_open', parentId: null, name: '开放平台网关', sortOrder: 3, flowCount: 1 },
+      { id: 'grp_core', groupId: 'grp_core', parentId: null, name: '核心业务接口', sortOrder: 1, flowCount: 1, createdAt: ago(300), children: [] },
+      { id: 'grp_sync', groupId: 'grp_sync', parentId: null, name: '数据同步调度', sortOrder: 2, flowCount: 1, createdAt: ago(300), children: [] },
+      { id: 'grp_open', groupId: 'grp_open', parentId: null, name: '开放平台网关', sortOrder: 3, flowCount: 1, createdAt: ago(300), children: [] },
     ],
     flows: [flow1Record, flow2Record, flow3Record],
     connectionTypes: [

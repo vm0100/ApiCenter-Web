@@ -1,4 +1,5 @@
 import { ShieldCheck } from 'lucide-react';
+import { CommaSeparatedInput } from '@/app/shared/components/ui/comma-separated-input';
 import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';
 import { Switch } from '@/app/shared/components/ui/switch';
@@ -56,16 +57,13 @@ export function RuntimeSecurityPanel({
           <Label htmlFor="allowed-cidrs-input" className="text-foreground">
             放行 CIDR 白名单
           </Label>
-          <Input
+          <CommaSeparatedInput
             id="allowed-cidrs-input"
-            value={settings.allowedOutboundCidrs.join(', ')}
-            onChange={(e) =>
+            values={settings.allowedOutboundCidrs}
+            onValuesChange={(allowedOutboundCidrs) =>
               onChange({
                 ...settings,
-                allowedOutboundCidrs: e.target.value
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean),
+                allowedOutboundCidrs,
               })
             }
             placeholder="多个网段以逗号分隔，例如 10.0.0.0/8"
@@ -80,16 +78,13 @@ export function RuntimeSecurityPanel({
           <Label htmlFor="blocked-cidrs-input" className="text-foreground">
             阻断 CIDR 列表
           </Label>
-          <Input
+          <CommaSeparatedInput
             id="blocked-cidrs-input"
-            value={settings.blockedCidrs.join(', ')}
-            onChange={(e) =>
+            values={settings.blockedCidrs}
+            onValuesChange={(blockedCidrs) =>
               onChange({
                 ...settings,
-                blockedCidrs: e.target.value
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean),
+                blockedCidrs,
               })
             }
             placeholder="逗号分隔"

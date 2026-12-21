@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { LightCodeBlock } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeBlock } from '@/app/shared/editor';
 import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';

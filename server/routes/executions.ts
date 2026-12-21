@@ -3,6 +3,7 @@ import {
   buildCronJobs,
   previewCronNextRuns,
   synthesizeCronExecution,
+  toCronJobDto,
   toExecutionSummary,
   type ApiCenterStore,
 } from '../store.ts';
@@ -40,7 +41,7 @@ export function createExecutionsRouter(store: ApiCenterStore): Router {
   router.get('/executions/:executionId', (req, res) => {
     const found = store.executions.find((e) => e.executionId === req.params.executionId);
     if (!found) {
-      sendApiError(res, 404, 'EXECUTION_NOT_FOUND', '执行记录不存在');
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', '执行记录不存在');
       return;
     }
     res.json(found);
@@ -52,19 +53,24 @@ export function createExecutionsRouter(store: ApiCenterStore): Router {
 
   router.post('/cron-jobs/preview-next-runs', (req, res) => {
     const cronExpression = typeof req.body?.cronExpression === 'string' ? req.body.cronExpression : '';
+    const timeZone = typeof req.body?.timeZone === 'string' && req.body.timeZone.trim() ? req.body.timeZone.trim() : 'Asia/Shanghai';
     const count = Math.min(20, Math.max(1, Number(req.body?.count) || 5));
     try {
       const nextRuns = previewCronNextRuns(cronExpression, count);
-      res.json({ nextRuns });
+      res.json({ cronExpression, timeZone, nextRunsUtc: nextRuns, nextRuns });
     } catch (err) {
-      sendApiError(res, 400, 'CRON_INVALID', err instanceof Error ? err.message : '无效 Cron 表达式');
+      sendApiError(res, 400, 'CRON_EXPRESSION_INVALID', err instanceof Error ? err.message : '无效 Cron 表达式');
     }
   });
 
   router.post('/cron-jobs/:flowId/trigger', (req, res) => {
     const flow = store.flows.find((f) => f.flowId === req.params.flowId && f.triggerType === 'cron');
     if (!flow) {
-      sendApiError(res, 404, 'CRON_JOB_NOT_FOUND', '定时任务编排不存在');
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', '定时任务编排不存在');
+      return;
+    }
+    if (!flow.isPublished) {
+      sendApiError(res, 409, 'FLOW_NOT_PUBLISHED', '定时任务编排尚未发布，无法触发');
       return;
     }
     const exec = synthesizeCronExecution(flow);
@@ -75,23 +81,31 @@ export function createExecutionsRouter(store: ApiCenterStore): Router {
   router.post('/cron-jobs/:flowId/pause', (req, res) => {
     const flow = store.flows.find((f) => f.flowId === req.params.flowId && f.triggerType === 'cron');
     if (!flow) {
-      sendApiError(res, 404, 'CRON_JOB_NOT_FOUND', '定时任务编排不存在');
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', '定时任务编排不存在');
+      return;
+    }
+    if (!flow.isPublished) {
+      sendApiError(res, 409, 'FLOW_NOT_PUBLISHED', '定时任务编排尚未发布，无法暂停');
       return;
     }
     flow.cronEnabled = false;
     flow.updatedAt = new Date().toISOString();
-    res.json({ flowId: flow.flowId, cronEnabled: false });
+    res.json(toCronJobDto(flow));
   });
 
   router.post('/cron-jobs/:flowId/resume', (req, res) => {
     const flow = store.flows.find((f) => f.flowId === req.params.flowId && f.triggerType === 'cron');
     if (!flow) {
-      sendApiError(res, 404, 'CRON_JOB_NOT_FOUND', '定时任务编排不存在');
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', '定时任务编排不存在');
+      return;
+    }
+    if (!flow.isPublished) {
+      sendApiError(res, 409, 'FLOW_NOT_PUBLISHED', '定时任务编排尚未发布，无法恢复');
       return;
     }
     flow.cronEnabled = true;
     flow.updatedAt = new Date().toISOString();
-    res.json({ flowId: flow.flowId, cronEnabled: true });
+    res.json(toCronJobDto(flow));
   });
 
   return router;

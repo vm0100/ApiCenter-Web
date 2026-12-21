@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent, type Dispatch, type SetStateAction } from 'react';
 import { Upload } from 'lucide-react';
-import { LightCodeEditor } from '@/app/shared/components/editor/LightCodeEditor';
+import { LightCodeEditor } from '@/app/shared/editor';
 import { Button } from '@/app/shared/components/ui/button';
 import {
   Dialog,

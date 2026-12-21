@@ -42,7 +42,7 @@ export interface FlowDebugDraft {
 }
 
 export interface FlowDebugPayload {
-  path?: Record<string, unknown>;
+  path?: Record<string, string>;
   query?: Record<string, unknown>;
   header?: Record<string, string>;
   body?: unknown;
@@ -441,7 +441,7 @@ export function validateAndBuildDebugPayload(
   }
 
   const { pathParams } = extractApiTriggerParamGroups(trigger);
-  const pathOut: Record<string, unknown> = {};
+  const pathOut: Record<string, string> = {};
   for (const p of pathParams) {
     const raw = draft.pathValues[p.name] ?? '';
     if (!raw.trim()) {
@@ -452,7 +452,7 @@ export function validateAndBuildDebugPayload(
     if (!coerced.ok) {
       pathErrors[p.name] = coerced.error;
     } else {
-      pathOut[p.name] = coerced.value;
+      pathOut[p.name] = p.dataType === 'string' ? raw : raw.trim();
     }
   }
 
