@@ -24,20 +24,6 @@ export function getConnectionProviderVisual(providerType: ConnectionDto['provide
         bgClass: 'bg-[#5c7ea8] text-white',
         Icon: Database,
       };
-    case 'postgresql':
-      return {
-        label: 'PostgreSQL',
-        shortTag: 'PG',
-        bgClass: 'bg-[#4f46e5] text-white',
-        Icon: Database,
-      };
-    case 'sqlserver':
-      return {
-        label: 'SQL Server',
-        shortTag: 'MSSQL',
-        bgClass: 'bg-[#10b981] text-white',
-        Icon: Database,
-      };
     case 'redis':
       return {
         label: 'Redis',

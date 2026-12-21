@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import type { FlowDefinition } from '@/app/shared/types/apicenter';
 import {
+  createFlowGroup,
   debugFlow,
+  deleteFlowGroup,
   getFlowTemplate,
   getFlowVersionDiff,
   getFlowVersionSnapshot,
@@ -11,6 +13,7 @@ import {
   rollbackFlowVersion,
   triggerCronJob,
   updateFlowDraft,
+  updateFlowGroup,
   validateFlowDraft,
 } from './api.ts';
 
@@ -160,5 +163,42 @@ describe('flows API contracts', () => {
     assert.deepEqual(bodies[2], { cronExpression: '0 */5 * * *', timeZone: 'UTC', count: 3 });
     assert.equal(preview.nextRuns.length, 1);
     assert.deepEqual(triggered, { executionId: 'e-cron', traceId: 't-cron' });
+  });
+
+  it('supports hierarchical flow group CRUD and optional groupId on draft update', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const dsl = buildSampleDsl();
+
+    globalThis.fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? 'GET',
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      if (init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (String(input).endsWith('/flows/f1') && init?.method === 'PUT') {
+        return new Response(JSON.stringify({ flow: { flowId: 'f1' }, diagnostics: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ groupId: 'g1', name: '子分组', parentId: 'g0', sortOrder: 2, flowCount: 0 }), {
+        status: 200,
+      });
+    };
+
+    await createFlowGroup({ name: '子分组', parentId: 'g0', sortOrder: 2 });
+    await updateFlowGroup('g1', { name: '新名称', parentId: null, sortOrder: 5 });
+    await deleteFlowGroup('g1');
+    await updateFlowDraft('f1', { name: 'Moved', groupId: 'g2', draftDsl: dsl }, 3);
+
+    assert.equal(calls[0].url, '/api-center/api/v1/flow-groups');
+    assert.equal(calls[0].method, 'POST');
+    assert.deepEqual(calls[0].body, { name: '子分组', parentId: 'g0', sortOrder: 2 });
+    assert.equal(calls[1].url, '/api-center/api/v1/flow-groups/g1');
+    assert.equal(calls[1].method, 'PUT');
+    assert.deepEqual(calls[1].body, { name: '新名称', parentId: null, sortOrder: 5 });
+    assert.equal(calls[2].url, '/api-center/api/v1/flow-groups/g1');
+    assert.equal(calls[2].method, 'DELETE');
+    assert.deepEqual((calls[3].body as { groupId?: string }).groupId, 'g2');
   });
 });

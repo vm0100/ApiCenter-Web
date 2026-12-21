@@ -8,8 +8,10 @@ import {
   GitFork,
   Globe,
   ListFilter,
+  LogOut,
   PlugZap,
   Repeat,
+  RotateCw,
   ShieldAlert,
   Tag,
 } from 'lucide-react';
@@ -32,6 +34,10 @@ export function getNodeVisual(type: FlowNodeType) {
       return { Icon: GitBranch, bg: 'bg-violet-500', softBg: 'bg-violet-50 text-violet-600' };
     case 'foreach':
       return { Icon: Repeat, bg: 'bg-teal-500', softBg: 'bg-teal-50 text-teal-600' };
+    case 'while':
+      return { Icon: RotateCw, bg: 'bg-teal-600', softBg: 'bg-teal-50 text-teal-700' };
+    case 'loop_break':
+      return { Icon: LogOut, bg: 'bg-slate-600', softBg: 'bg-slate-100 text-slate-700' };
     case 'parallel':
       return { Icon: GitFork, bg: 'bg-purple-500', softBg: 'bg-purple-50 text-purple-600' };
     case 'try_catch':

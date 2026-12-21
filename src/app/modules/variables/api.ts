@@ -27,6 +27,28 @@ export function createVariable(payload: {
   });
 }
 
+export function updateVariable(
+  variableId: string,
+  payload: {
+    valueType: GlobalVariableDto['valueType'];
+    isSecret?: boolean;
+    value?: unknown;
+    secretValue?: {
+      mode: 'keep' | 'set' | 'clear';
+      value?: string | null;
+    };
+    groupName?: string;
+    description?: string | null;
+  },
+  rowVersion: number,
+): Promise<GlobalVariableDto> {
+  return apiRequest<GlobalVariableDto>(`/variables/${variableId}`, {
+    method: 'PUT',
+    ifMatch: rowVersion,
+    body: payload,
+  });
+}
+
 export function deleteVariable(variableId: string): Promise<void> {
   return apiRequest<void>(`/variables/${variableId}`, { method: 'DELETE' });
 }

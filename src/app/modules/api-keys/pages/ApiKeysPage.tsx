@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, Copy, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   createOAuthClient,
   deleteOAuthClient,
@@ -30,6 +30,24 @@ import {
 import { toast } from '@/app/shared/lib/toast';
 import type { ApiKeyDto } from '@/app/shared/types/apicenter';
 
+function toLocalDateTimeInput(iso: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function formatExpiresAt(iso: string): string {
+  return new Date(iso).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
 export function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyDto[]>([]);
   const [oneTimeSecret, setOneTimeSecret] = useState<{
@@ -40,9 +58,11 @@ export function ApiKeysPage() {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [editingKey, setEditingKey] = useState<ApiKeyDto | null>(null);
   const [clientName, setClientName] = useState('');
   const [clientNameError, setClientNameError] = useState<string | null>(null);
   const [scopes, setScopes] = useState('sso:read, order:read');
+  const [expiresAtLocal, setExpiresAtLocal] = useState('');
   const [description, setDescription] = useState('');
 
   const load = async (isActive: () => boolean = () => true) => {
@@ -74,31 +94,71 @@ export function ApiKeysPage() {
     }, 1600);
   };
 
-  const handleCreate = async () => {
+  const resetForm = () => {
+    setClientName('');
+    setScopes('sso:read, order:read');
+    setExpiresAtLocal('');
+    setDescription('');
+    setClientNameError(null);
+  };
+
+  const openEdit = (k: ApiKeyDto) => {
+    setEditingKey(k);
+    setShowCreate(false);
+    setClientNameError(null);
+    setClientName(k.clientName || k.keyName);
+    setScopes(k.scopes.join(', '));
+    setExpiresAtLocal(toLocalDateTimeInput(k.expiresAt));
+    setDescription(k.description ?? '');
+  };
+
+  const handleSave = async () => {
     if (!clientName.trim()) {
       setClientNameError('请输入客户端名称');
       return;
     }
     setClientNameError(null);
     try {
-      const created = await createOAuthClient({
-        clientName: clientName.trim(),
-        scopes: scopes
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        allowAllFlows: true,
-        description: description.trim(),
-      });
-      setOneTimeSecret({
-        clientName: created.clientName,
-        clientId: created.clientId,
-        clientSecret: created.clientSecret || created.plainKey,
-      });
-      setShowCreate(false);
-      setClientName('');
-      setDescription('');
-      toast.success('OAuth2 客户端已创建');
+      const parsedScopes = scopes
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const expiresAtIso = expiresAtLocal ? new Date(expiresAtLocal).toISOString() : null;
+      if (editingKey) {
+        await updateOAuthClient(
+          editingKey.oauthClientId,
+          {
+            clientName: clientName.trim(),
+            scopes: parsedScopes,
+            allowAllFlows: editingKey.allowAllFlows,
+            enabled: editingKey.enabled,
+            expiresAt: expiresAtIso,
+            description: description.trim(),
+          },
+          editingKey.rowVersion,
+        );
+        setEditingKey(null);
+        resetForm();
+        toast.success('OAuth2 客户端已更新');
+      } else {
+        const created = await createOAuthClient({
+          clientName: clientName.trim(),
+          scopes: parsedScopes,
+          allowAllFlows: true,
+          description: description.trim(),
+          expiresAt: expiresAtIso,
+        });
+        setOneTimeSecret({
+          clientName: created.clientName,
+          clientId: created.clientId,
+          clientSecret: created.clientSecret || created.plainKey,
+        });
+        setShowCreate(false);
+        setClientName('');
+        setDescription('');
+        setExpiresAtLocal('');
+        toast.success('OAuth2 客户端已创建');
+      }
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -158,6 +218,7 @@ export function ApiKeysPage() {
         <Button
           type="button"
           onClick={() => {
+            setEditingKey(null);
             setClientNameError(null);
             setShowCreate(true);
           }}
@@ -175,6 +236,7 @@ export function ApiKeysPage() {
               <TableHead className="px-4 text-muted-foreground">Client ID</TableHead>
               <TableHead className="px-4 text-muted-foreground">密钥前缀</TableHead>
               <TableHead className="px-4 text-muted-foreground">Scopes</TableHead>
+              <TableHead className="px-4 text-muted-foreground">过期时间</TableHead>
               <TableHead className="px-4 text-muted-foreground">状态</TableHead>
               <TableHead className="px-4 text-right text-muted-foreground">操作</TableHead>
             </TableRow>
@@ -182,7 +244,7 @@ export function ApiKeysPage() {
           <TableBody>
             {keys.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="px-4 py-12 text-center text-muted-foreground">
+                <TableCell colSpan={7} className="px-4 py-12 text-center text-muted-foreground">
                   暂无 OAuth2 客户端
                 </TableCell>
               </TableRow>
@@ -227,6 +289,9 @@ export function ApiKeysPage() {
                     <TableCell className="px-4 py-2.5 font-mono text-[11px] text-primary">
                       {k.scopes.join(', ') || '-'}
                     </TableCell>
+                    <TableCell className="px-4 py-2.5 text-[11.5px] text-muted-foreground tabular-nums">
+                      {k.expiresAt ? formatExpiresAt(k.expiresAt) : '永不过期'}
+                    </TableCell>
                     <TableCell className="px-4 py-2.5">
                       <button type="button" onClick={() => handleToggle(k)} className="cursor-pointer">
                         <Badge variant={k.enabled ? 'success' : 'secondary'}>
@@ -236,6 +301,16 @@ export function ApiKeysPage() {
                     </TableCell>
                     <TableCell className="px-4 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => openEdit(k)}
+                          title="编辑客户端"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          编辑
+                        </Button>
                         <Button
                           type="button"
                           variant="outline"
@@ -267,15 +342,21 @@ export function ApiKeysPage() {
       </div>
 
       <Dialog
-        open={showCreate}
+        open={showCreate || editingKey !== null}
         onOpenChange={(open) => {
           setShowCreate(open);
-          if (!open) setClientNameError(null);
+          if (!open) {
+            setClientNameError(null);
+            if (editingKey) {
+              setEditingKey(null);
+              resetForm();
+            }
+          }
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>新建客户端</DialogTitle>
+            <DialogTitle>{editingKey ? '编辑客户端' : '新建客户端'}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 p-5">
             <div className="space-y-1">
@@ -312,12 +393,33 @@ export function ApiKeysPage() {
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
+            <div className="space-y-1">
+              <Label htmlFor="oauth-client-expires">过期时间（可选）</Label>
+              <Input
+                id="oauth-client-expires"
+                type="datetime-local"
+                value={expiresAtLocal}
+                onChange={(e) => setExpiresAtLocal(e.target.value)}
+                className="w-full"
+              />
+            </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (editingKey) {
+                  setEditingKey(null);
+                  resetForm();
+                } else {
+                  setShowCreate(false);
+                }
+              }}
+            >
               取消
             </Button>
-            <Button type="button" onClick={handleCreate}>
+            <Button type="button" onClick={handleSave}>
               确定
             </Button>
           </DialogFooter>

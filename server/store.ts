@@ -8,7 +8,6 @@ import type {
   AuditLogDto,
   ConnectionActionDto,
   ConnectionDto,
-  ConnectionTypeOptionDto,
   CronJobDto,
   DbTableSchemaDto,
   ErrorTemplateSpec,
@@ -108,7 +107,6 @@ export interface ApiCenterStore {
   nodeDescriptors: NodeDescriptorDto[];
   groups: FlowGroupDto[];
   flows: StoredFlowRecord[];
-  connectionTypes: ConnectionTypeOptionDto[];
   connections: StoredConnectionRecord[];
   scriptGroups: ScriptGroupDto[];
   scriptModules: ScriptModuleDto[];
@@ -175,6 +173,9 @@ export function createBuiltinConnectionActions(
       { code: 'del', name: '删除键', command: 'DEL', desc: '删除指定缓存 Key' },
       { code: 'incr', name: '原子自增', command: 'INCR', desc: '对数值型 Key 执行原子自增，常用于限流计数' },
       { code: 'expire', name: '设置过期时间', command: 'EXPIRE', desc: '更新已有 Key 的过期秒数' },
+      { code: 'set_nx', name: '原子加锁', command: 'SET NX EX', desc: '仅当 Key 不存在时原子写入并设置 TTL' },
+      { code: 'unlock', name: '原子解锁', command: 'UNLOCK', desc: '校验锁令牌匹配后原子删除 Key' },
+      { code: 'decr', name: '原子自减', command: 'DECR', desc: '对整数缓存 Key 执行原子递减' },
     ];
     return ops.map((op) => ({
       actionId: `${connectionId}_redis_${op.code}`,
@@ -945,6 +946,8 @@ export function validateFlowDsl(dsl: FlowDefinition): ValidationDiagnostic[] {
         nextAliases.add(node.config.itemAlias || 'item');
         nextAliases.add(node.config.indexAlias || 'index');
         walk(node.config.steps, nodePath, depth + 1, inTx, nextAliases, new Set(localVars));
+      } else if (node.type === 'while') {
+        walk(node.config.steps, nodePath, depth + 1, inTx, new Set(loopAliases), new Set(localVars));
       } else if (node.type === 'try_catch') {
         walk(node.config.trySteps, combineNodePath(nodePath, 'try'), depth + 1, inTx, new Set(loopAliases), new Set(localVars));
         walk(node.config.catchSteps, combineNodePath(nodePath, 'catch'), depth + 1, inTx, new Set(loopAliases), new Set(localVars));
@@ -1040,6 +1043,7 @@ function flattenNodesWithScope(dsl: FlowDefinition): Map<string, { node: FlowNod
           }
           break;
         case 'foreach':
+        case 'while':
           walk(n.config.steps, nodePath, `${sp}[0]`);
           break;
         case 'try_catch':
@@ -1500,7 +1504,7 @@ export function synthesizeCronExecution(flow: StoredFlowRecord): ExecutionDetail
       elapsedMs += dur;
 
       const childScope = `${parentScope}/${node.name}`;
-      if (node.type === 'foreach') {
+      if (node.type === 'foreach' || node.type === 'while') {
         walk(node.config.steps, `${childScope}[0]`, mySeq);
       } else if (node.type === 'condition' && node.config.branches[0]) {
         walk(node.config.branches[0].steps, `${childScope}[${getBranchPathSegment(node, node.config.branches[0])}]`, mySeq);
@@ -2322,6 +2326,45 @@ module.exports = { formatOrderSummary };`;
         },
       },
       {
+        type: 'while',
+        label: '条件循环',
+        displayName: '条件循环',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '满足规则条件时重复执行子步骤，受 maxIterations 硬上限保护。',
+        isContainer: true,
+        isAnchored: false,
+        isSystemFixed: false,
+        supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
+        defaultConfig: {
+          logic: 'and',
+          rules: [
+            {
+              left: { sourceType: 'const', value: false },
+              operator: 'eq',
+              right: { sourceType: 'const', value: true },
+            },
+          ],
+          maxIterations: 100,
+          steps: [],
+        },
+      },
+      {
+        type: 'loop_break',
+        label: '跳出循环',
+        displayName: '跳出循环',
+        category: 'control',
+        categoryLabel: '流程控制',
+        description: '立即中断当前最内层串行 foreach 或 while 循环，继续执行循环后续步骤。',
+        isContainer: false,
+        isAnchored: false,
+        isSystemFixed: false,
+        supportsErrorPolicy: false,
+        supportedTriggerTypes: ['api', 'cron'],
+        defaultConfig: {},
+      },
+      {
         type: 'parallel',
         label: '并行分支',
         displayName: '并行分支',
@@ -2452,69 +2495,6 @@ module.exports = { formatOrderSummary };`;
       { id: 'grp_open', groupId: 'grp_open', parentId: null, name: '开放平台网关', sortOrder: 3, flowCount: 1, createdAt: ago(300), children: [] },
     ],
     flows: [flow1Record, flow2Record, flow3Record],
-    connectionTypes: [
-      {
-        providerType: 'mysql',
-        kind: 'database',
-        category: 'database',
-        categoryLabel: '关系型数据库',
-        title: 'MySQL',
-        description: '连接 MySQL 关系型数据库，支持参数化查询与事务编排',
-        defaultPort: 3306,
-        defaultGroupName: '核心业务',
-        defaultConfig: {
-          host: '127.0.0.1',
-          port: 3306,
-          database: 'app_db',
-          username: 'root',
-          readOnly: false,
-        },
-        namePlaceholder: '例如：ERP 订单生产库',
-        codePlaceholder: 'erp_mysql',
-        keywords: ['mysql', 'sql', 'db', 'database'],
-      },
-      {
-        providerType: 'redis',
-        kind: 'redis',
-        category: 'cache',
-        categoryLabel: '缓存中间件',
-        title: 'Redis',
-        description: '高性能键值缓存读写、限流计数与同步水位管理',
-        defaultPort: 6379,
-        defaultGroupName: '基础设施',
-        defaultConfig: {
-          host: '127.0.0.1',
-          port: 6379,
-          database: 0,
-          keyPrefix: 'ac:',
-        },
-        namePlaceholder: '例如：共享业务缓存',
-        codePlaceholder: 'shared_redis',
-        keywords: ['redis', 'cache', 'kv'],
-      },
-      {
-        providerType: 'http',
-        kind: 'http',
-        category: 'protocol',
-        categoryLabel: '通用协议',
-        title: 'HTTP',
-        description: '对接对外提供 HTTP / REST API 的业务系统与开放网关',
-        defaultPort: 443,
-        defaultGroupName: '外部系统',
-        defaultConfig: {
-          baseUrl: 'https://api.example.com',
-          timeoutMs: 8000,
-          authType: 'bearer',
-        },
-        authOptions: [
-          { value: 'bearer', label: 'Bearer Token' },
-          { value: 'none', label: '无认证' },
-        ],
-        namePlaceholder: '例如：CRM 开放接口',
-        codePlaceholder: 'crm_api',
-        keywords: ['http', 'https', 'rest', 'api', 'webhook'],
-      },
-    ],
     connections: [
       {
         meta: {

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useParams } from 'react-router';
-import { ExternalLink, Loader2, Play, Search, Workflow } from 'lucide-react';
+import { ExternalLink, Loader2, Pause, Play, Search, Workflow, XCircle } from 'lucide-react';
 import { getExecution, listExecutions } from '@/app/modules/executions/api';
 import {
   ReplayNodeInspector,
   ReplayWaterfallFooter,
   useReplayProjection,
 } from '@/app/modules/executions/components/ExecutionReplayPanels';
-import { triggerCronJob } from '../api';
+import { cancelCronExecution, pauseCronJob, resumeCronJob, triggerCronJob } from '../api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
@@ -18,7 +18,7 @@ import { findFirstFailureFocus } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import type { ExecutionDetailDto, ExecutionSummaryDto } from '@/app/shared/types/apicenter';
 import { FlowCanvas } from '../components/canvas/FlowCanvas';
-import { useFlowWorkspaceContext } from '../components/layout/FlowWorkspaceLayout';
+import { useFlowWorkspaceContext } from '../components/workspace/FlowWorkspaceLayout';
 
 const RUN_STATUS_OPTIONS = [
   { value: '', label: '全部' },
@@ -41,6 +41,8 @@ function statusMeta(status: ExecutionSummaryDto['status']): {
       return { label: '超时', dotClass: 'bg-amber-500', badgeVariant: 'warning' };
     case 'running':
       return { label: '运行中', dotClass: 'bg-primary', badgeVariant: 'info' };
+    case 'queued':
+      return { label: '排队中', dotClass: 'bg-amber-500', badgeVariant: 'secondary' };
     case 'cancelled':
       return { label: '已取消', dotClass: 'bg-muted-foreground', badgeVariant: 'secondary' };
     default:
@@ -58,6 +60,8 @@ export function FlowRunsPage() {
   const [detail, setDetail] = useState<ExecutionDetailDto | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [triggering, setTriggering] = useState(false);
+  const [togglingCron, setTogglingCron] = useState(false);
+  const [cancellingExecution, setCancellingExecution] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [searchText, setSearchText] = useState('');
@@ -165,6 +169,41 @@ export function FlowRunsPage() {
     }
   };
 
+  const handleToggleCron = async () => {
+    if (!id || !workspace.flow) return;
+    setTogglingCron(true);
+    try {
+      if (workspace.flow.cronEnabled) {
+        await pauseCronJob(id);
+        toast.success('定时调度已暂停');
+      } else {
+        await resumeCronJob(id);
+        toast.success('定时调度已恢复');
+      }
+      await workspace.refreshFlow();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTogglingCron(false);
+    }
+  };
+
+  const handleCancelExecution = async () => {
+    if (!id || !detail) return;
+    setCancellingExecution(true);
+    try {
+      await cancelCronExecution(id, detail.executionId);
+      const nextDetail = await getExecution(detail.executionId);
+      setDetail(nextDetail);
+      await loadRuns(detail.executionId);
+      toast.success('执行已取消');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCancellingExecution(false);
+    }
+  };
+
   const { projected, selectedProj, activeRec } = useReplayProjection(
     detail,
     selectedNodeId,
@@ -178,10 +217,30 @@ export function FlowRunsPage() {
     <>
       {workspace.actionsPortalEl && isCronFlow
         ? createPortal(
-            <Button type="button" size="sm" disabled={triggering} onClick={handleManualTrigger}>
-              <Play className="h-3.5 w-3.5" />
-              {triggering ? '触发中...' : '立即触发'}
-            </Button>,
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={togglingCron || !workspace.flow}
+                onClick={handleToggleCron}
+              >
+                {workspace.flow?.cronEnabled ? (
+                  <Pause className="h-3.5 w-3.5" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                {togglingCron
+                  ? '处理中...'
+                  : workspace.flow?.cronEnabled
+                    ? '暂停调度'
+                    : '恢复调度'}
+              </Button>
+              <Button type="button" size="sm" disabled={triggering} onClick={handleManualTrigger}>
+                <Play className="h-3.5 w-3.5" />
+                {triggering ? '触发中...' : '立即触发'}
+              </Button>
+            </>,
             workspace.actionsPortalEl,
           )
         : null}
@@ -326,13 +385,27 @@ export function FlowRunsPage() {
                     traceId: {detail.traceId}
                   </span>
                 </div>
-                <Link
-                  to={`/executions/${detail.executionId}`}
-                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium whitespace-nowrap text-primary hover:underline"
-                >
-                  独立回放页
-                  <ExternalLink className="h-3 w-3" />
-                </Link>
+                <div className="flex shrink-0 items-center gap-3">
+                  {isCronFlow && (detail.status === 'running' || detail.status === 'queued') && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={cancellingExecution}
+                      onClick={handleCancelExecution}
+                    >
+                      <XCircle className="h-3 w-3" />
+                      {cancellingExecution ? '取消中...' : '取消执行'}
+                    </Button>
+                  )}
+                  <Link
+                    to={`/executions/${detail.executionId}`}
+                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium whitespace-nowrap text-primary hover:underline"
+                  >
+                    独立回放页
+                    <ExternalLink className="h-3 w-3" />
+                  </Link>
+                </div>
               </div>
 
               <div className="min-h-0 flex-1 overflow-hidden">

@@ -1,19 +1,23 @@
 import { useCallback, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, Trash2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ChevronDown, Trash2, X } from 'lucide-react';
 import { previewCronNextRuns } from '../../api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
+import { SelectField } from '@/app/shared/components/ui/select-field';
+import { Switch } from '@/app/shared/components/ui/switch';
 import { ANCHORED_TYPES, collectAvailableVariables } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import type {
   ConnectionDto,
+  ErrorPolicy,
   FlowDefinition,
   FlowNode,
   GlobalVariableDto,
   JsPackageDto,
   NodeDescriptorDto,
+  NodeRetryPolicy,
   ScriptModuleDto,
   ValidationDiagnostic,
 } from '@/app/shared/types/apicenter';
@@ -22,9 +26,11 @@ import {
   ConditionForm,
   EarlyReturnForm,
   ForeachForm,
+  LoopBreakForm,
   ParallelForm,
   ThrowErrorForm,
   TryCatchForm,
+  WhileForm,
 } from './forms/ControlFlowForms';
 import {
   ConnectorInvokeForm,
@@ -56,6 +62,23 @@ interface NodeConfigDrawerProps {
   autoFocusName?: boolean;
 }
 
+const ERROR_POLICY_MODE_OPTIONS = [
+  { value: 'fail', label: '失败中断 (fail)' },
+  { value: 'retry', label: '失败重试 (retry)' },
+  { value: 'continue', label: '失败继续 (continue)' },
+];
+
+const ERROR_POLICY_BACKOFF_OPTIONS = [
+  { value: 'fixed', label: '固定间隔 (fixed)' },
+  { value: 'exponential', label: '指数退避 (exponential)' },
+];
+
+const DEFAULT_RETRY_POLICY: NodeRetryPolicy = {
+  maxAttempts: 2,
+  initialDelayMs: 200,
+  backoff: 'fixed',
+};
+
 export function NodeConfigDrawer({
   dsl,
   node,
@@ -80,8 +103,18 @@ export function NodeConfigDrawer({
     key: string;
     runs: string[];
   } | null>(null);
+  const [errorPolicyPanelState, setErrorPolicyPanelState] = useState<{
+    key: string;
+    open: boolean;
+  } | null>(null);
 
   const cronPreview = cronPreviewState?.key === nodeIdentity ? cronPreviewState.runs : [];
+  const errorPolicyMode = node.errorPolicy?.mode ?? 'fail';
+  const errorPolicyRetry = node.errorPolicy?.retry ?? DEFAULT_RETRY_POLICY;
+  const errorPolicyOpen =
+    errorPolicyPanelState?.key === nodeIdentity
+      ? errorPolicyPanelState.open
+      : errorPolicyMode !== 'fail';
 
   const nodeTypeLabel = useMemo(
     () => nodeDescriptors.find((d) => d.type === node.type)?.label ?? node.type,
@@ -103,6 +136,15 @@ export function NodeConfigDrawer({
     },
     [readOnly, onUpdateNode, effectiveNodePath],
   );
+
+  const updateErrorPolicyRetry = (patch: Partial<NodeRetryPolicy>) => {
+    mutate((d) => {
+      d.errorPolicy = {
+        mode: 'retry',
+        retry: { ...(d.errorPolicy?.retry ?? DEFAULT_RETRY_POLICY), ...patch },
+      };
+    });
+  };
 
   const previewCron = async (expr: string) => {
     const timeZone = node.type === 'cron_trigger' ? node.config.timeZone : 'Asia/Shanghai';
@@ -163,6 +205,23 @@ export function NodeConfigDrawer({
               <span className="font-medium">{nodeTypeLabel}</span>
               {readOnly && <Badge variant="secondary">只读</Badge>}
             </div>
+
+            {!isAnchored && (
+              <div className="mt-1.5 flex items-center gap-2">
+                <span className="text-[11px] text-muted-foreground">禁用节点 (disabled)</span>
+                <Switch
+                  size="sm"
+                  checked={Boolean(node.disabled)}
+                  disabled={readOnly}
+                  aria-label="禁用节点 (disabled)"
+                  onCheckedChange={(checked) =>
+                    mutate((d) => {
+                      d.disabled = checked;
+                    })
+                  }
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -254,10 +313,107 @@ export function NodeConfigDrawer({
             {node.type === 'list_op' && <ListOpForm {...commonProps} node={node} />}
             {node.type === 'condition' && <ConditionForm {...commonProps} node={node} />}
             {node.type === 'foreach' && <ForeachForm {...commonProps} node={node} />}
+            {node.type === 'while' && <WhileForm {...commonProps} node={node} />}
+            {node.type === 'loop_break' && <LoopBreakForm />}
             {node.type === 'parallel' && <ParallelForm {...commonProps} node={node} />}
             {node.type === 'try_catch' && <TryCatchForm />}
             {node.type === 'throw_error' && <ThrowErrorForm {...commonProps} node={node} />}
             {node.type === 'early_return' && <EarlyReturnForm {...commonProps} node={node} />}
+            {node.type === 'connector_invoke' && (
+              <div className="border-t border-border/70 pt-4">
+                <button
+                  type="button"
+                  aria-expanded={errorPolicyOpen}
+                  onClick={() =>
+                    setErrorPolicyPanelState({ key: nodeIdentity, open: !errorPolicyOpen })
+                  }
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${
+                        errorPolicyOpen ? '' : '-rotate-90'
+                      }`}
+                    />
+                    错误处理策略 (errorPolicy)
+                  </span>
+                  <Badge variant="secondary">{errorPolicyMode}</Badge>
+                </button>
+
+                {errorPolicyOpen && (
+                  <div className="mt-3 space-y-3.5">
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-muted-foreground">策略模式</span>
+                      <SelectField
+                        value={errorPolicyMode}
+                        disabled={readOnly}
+                        onValueChange={(next) =>
+                          mutate((d) => {
+                            const nextMode = next as ErrorPolicy['mode'];
+                            d.errorPolicy =
+                              nextMode === 'retry'
+                                ? {
+                                    mode: 'retry',
+                                    retry: d.errorPolicy?.retry ?? { ...DEFAULT_RETRY_POLICY },
+                                  }
+                                : { mode: nextMode };
+                          })
+                        }
+                        options={ERROR_POLICY_MODE_OPTIONS}
+                      />
+                    </div>
+
+                    {errorPolicyMode === 'retry' && (
+                      <>
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-muted-foreground">
+                            最大尝试次数 (maxAttempts 1~5)
+                          </span>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={5}
+                            disabled={readOnly}
+                            value={errorPolicyRetry.maxAttempts}
+                            onChange={(e) =>
+                              updateErrorPolicyRetry({ maxAttempts: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-muted-foreground">
+                            初始延迟毫秒 (initialDelayMs 0~10000)
+                          </span>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={10000}
+                            disabled={readOnly}
+                            value={errorPolicyRetry.initialDelayMs}
+                            onChange={(e) =>
+                              updateErrorPolicyRetry({ initialDelayMs: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-muted-foreground">退避方式 (backoff)</span>
+                          <SelectField
+                            value={errorPolicyRetry.backoff}
+                            disabled={readOnly}
+                            onValueChange={(next) =>
+                              updateErrorPolicyRetry({
+                                backoff: next as NodeRetryPolicy['backoff'],
+                              })
+                            }
+                            options={ERROR_POLICY_BACKOFF_OPTIONS}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </fieldset>
         </div>
       </ScrollArea>

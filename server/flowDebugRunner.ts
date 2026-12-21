@@ -89,6 +89,8 @@ class EarlyReturnSignal {
   }
 }
 
+class LoopBreakSignal {}
+
 function getByPath(root: unknown, dotPath: string): unknown {
   if (!dotPath) return undefined;
   const parts = dotPath
@@ -700,13 +702,110 @@ export async function executeFlowDebug(
             for (let idx = 0; idx < capped.length; idx += 1) {
               const prevLocals = ctx.locals;
               ctx.locals = { ...prevLocals, [itemAlias]: capped[idx], [indexAlias]: idx };
+              let broken = false;
               try {
                 await runNodeList(node.config.steps, nodePath, `${scopePath}[${idx}]`, mySeq, idx);
+              } catch (err) {
+                if (err instanceof LoopBreakSignal) {
+                  broken = true;
+                } else {
+                  throw err;
+                }
               } finally {
                 ctx.locals = prevLocals;
               }
+              if (broken) break;
             }
             continue;
+          }
+          case 'while': {
+            const logic = node.config.logic ?? 'and';
+            const rules = node.config.rules ?? [];
+            const maxIterations = node.config.maxIterations ?? 100;
+            if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 1000) {
+              throw new FlowExecutionError(
+                'FLOW_DSL_INVALID',
+                'while 的 maxIterations 必须为 1~1000 之间的整数。',
+                { nodeId: nodePath },
+              );
+            }
+            let iterations = 0;
+            while (true) {
+              const matched =
+                rules.length === 0
+                  ? false
+                  : logic === 'or'
+                    ? rules.some((r) => evalConditionRule(r, ctx, store))
+                    : rules.every((r) => evalConditionRule(r, ctx, store));
+              if (!matched) break;
+              if (iterations >= maxIterations) {
+                throw new FlowExecutionError(
+                  'FLOW_LOOP_LIMIT_EXCEEDED',
+                  `while 循环执行次数超过上限 (${maxIterations})。`,
+                  { nodeId: nodePath },
+                );
+              }
+              const iterIndex = iterations;
+              iterations += 1;
+              let broken = false;
+              try {
+                await runNodeList(node.config.steps, nodePath, `${scopePath}[${iterIndex}]`, mySeq, iterIndex);
+              } catch (err) {
+                if (err instanceof LoopBreakSignal) {
+                  broken = true;
+                } else {
+                  throw err;
+                }
+              }
+              if (broken) break;
+            }
+            nodeInput = { logic, maxIterations };
+            nodeOutput = { iterations };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
+            nodes.push({
+              seqNo: mySeq,
+              parentSeqNo: parentSeq,
+              nodeId: nodePath,
+              nodeType: node.type,
+              nodeName: node.name,
+              scopePath: parentScope,
+              iterationIndex,
+              attempt: 1,
+              status: 'succeeded',
+              startedAt: nodeStartedAt,
+              durationMs: Math.max(1, Date.now() - nodeStartMs),
+              truncated: false,
+              input: nodeInput,
+              output: nodeOutput,
+              meta: { nodeType: node.type, iterations },
+              logs: [],
+              error: null,
+            });
+            continue;
+          }
+          case 'loop_break': {
+            nodeOutput = { broken: true };
+            setNestedStepEntry(ctx.steps, nodePath, { output: nodeOutput });
+            nodes.push({
+              seqNo: mySeq,
+              parentSeqNo: parentSeq,
+              nodeId: nodePath,
+              nodeType: node.type,
+              nodeName: node.name,
+              scopePath: parentScope,
+              iterationIndex,
+              attempt: 1,
+              status: 'succeeded',
+              startedAt: nodeStartedAt,
+              durationMs: Math.max(1, Date.now() - nodeStartMs),
+              truncated: false,
+              input: null,
+              output: nodeOutput,
+              meta: { nodeType: node.type },
+              logs: [],
+              error: null,
+            });
+            throw new LoopBreakSignal();
           }
           case 'parallel': {
             nodeInput = { branches: node.config.branches.map((b) => b.name) };
@@ -763,7 +862,7 @@ export async function executeFlowDebug(
             try {
               await runNodeList(node.config.trySteps, combineNodePath(nodePath, 'try'), `${scopePath}[try]`, mySeq, iterationIndex);
             } catch (err) {
-              if (err instanceof EarlyReturnSignal) throw err;
+              if (err instanceof EarlyReturnSignal || err instanceof LoopBreakSignal) throw err;
               const fErr =
                 err instanceof FlowExecutionError
                   ? err
@@ -876,12 +975,22 @@ export async function executeFlowDebug(
                 resolvedInputs.body = evalParamSpec(node.config.inputs.body, ctx, store);
               }
               nodeInput = resolvedInputs;
-              nodeOutput = {
-                ok: true,
-                connectionCode: node.config.connectionCode,
-                actionCode: node.config.actionCode,
-                data: resolvedInputs,
-              };
+              if (node.config.actionCode === 'db_insert') {
+                const rowsInput = (node.config.inputs as Record<string, unknown>).rows;
+                const rowsVal = rowsInput ? evalParamSpec(rowsInput as ParamMappingSpec, ctx, store) : [];
+                const affectedRows = Array.isArray(rowsVal) ? rowsVal.length : rowsVal ? 1 : 0;
+                nodeOutput = {
+                  affectedRows,
+                  lastInsertId: affectedRows > 0 ? 1 : null,
+                };
+              } else {
+                nodeOutput = {
+                  ok: true,
+                  connectionCode: node.config.connectionCode,
+                  actionCode: node.config.actionCode,
+                  data: resolvedInputs,
+                };
+              }
             }
             break;
           }
@@ -937,7 +1046,7 @@ export async function executeFlowDebug(
           error: null,
         });
       } catch (err) {
-        if (err instanceof EarlyReturnSignal) throw err;
+        if (err instanceof EarlyReturnSignal || err instanceof LoopBreakSignal) throw err;
         const fErr =
           err instanceof FlowExecutionError
             ? err

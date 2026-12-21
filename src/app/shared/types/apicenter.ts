@@ -7,6 +7,8 @@ export type FlowNodeType =
   | 'list_op'
   | 'condition'
   | 'foreach'
+  | 'while'
+  | 'loop_break'
   | 'parallel'
   | 'try_catch'
   | 'throw_error'
@@ -17,6 +19,7 @@ export type FlowNodeType =
 export type ContainerNodeType =
   | 'condition'
   | 'foreach'
+  | 'while'
   | 'parallel'
   | 'try_catch'
   | 'db_transaction';
@@ -261,8 +264,24 @@ export interface ForeachNode extends BaseFlowNode {
     itemAlias?: string;
     indexAlias?: string;
     maxIterations?: number;
+    maxConcurrency?: number;
     steps: FlowNode[];
   };
+}
+
+export interface WhileNode extends BaseFlowNode {
+  type: 'while';
+  config: {
+    logic: 'and' | 'or';
+    rules: ConditionRule[];
+    maxIterations?: number;
+    steps: FlowNode[];
+  };
+}
+
+export interface LoopBreakNode extends BaseFlowNode {
+  type: 'loop_break';
+  config: Record<string, never>;
 }
 
 export interface ParallelNode extends BaseFlowNode {
@@ -374,6 +393,8 @@ export type FlowNode =
   | ListOpNode
   | ConditionNode
   | ForeachNode
+  | WhileNode
+  | LoopBreakNode
   | ParallelNode
   | TryCatchNode
   | ThrowErrorNode
@@ -524,16 +545,8 @@ export interface FlowExportDocument {
   dsl: FlowDefinition;
 }
 
-export interface DebugCaseDto {
-  caseId: string;
-  flowId: string;
-  name: string;
-  input: Record<string, unknown>;
-  mockAuth?: Record<string, unknown> | null;
-  updatedAt: string;
-}
-
 export type ExecutionStatus =
+  | 'queued'
   | 'running'
   | 'succeeded'
   | 'failed'
@@ -639,7 +652,7 @@ export interface ConnectionDto {
   code: string;
   name: string;
   kind: 'http' | 'database' | 'redis' | (string & {});
-  providerType: 'http' | 'mysql' | 'sqlserver' | 'postgresql' | 'redis' | (string & {});
+  providerType: 'http' | 'mysql' | 'redis' | (string & {});
   groupName: string;
   tags: string[];
   description?: string | null;
@@ -764,22 +777,6 @@ export interface ConnectorActionDiagnostic {
 export interface ConnectorActionAnalysisResult {
   detectedParameters: string[];
   diagnostics: ConnectorActionDiagnostic[];
-}
-
-export interface ConnectionTypeOptionDto {
-  providerType: ConnectionDto['providerType'];
-  kind: ConnectionDto['kind'];
-  category: 'protocol' | 'database' | 'cache';
-  categoryLabel: string;
-  title: string;
-  description: string;
-  defaultPort: number;
-  defaultGroupName: string;
-  defaultConfig: Record<string, unknown>;
-  authOptions?: Array<{ value: string; label: string }>;
-  namePlaceholder: string;
-  codePlaceholder: string;
-  keywords: string[];
 }
 
 export interface ConnectionTestResultDto {

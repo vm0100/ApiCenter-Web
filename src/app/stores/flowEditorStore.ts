@@ -5,6 +5,7 @@ import type {
   FlowDefinition,
   FlowDetailDto,
   FlowNode,
+  FlowSettings,
   ValidationDiagnostic,
 } from '@/app/shared/types/apicenter';
 import {
@@ -39,12 +40,14 @@ interface FlowEditorState {
 
   loadFlow: (payload: FlowDetailDto) => void;
   initNewFlow: (templateDsl: FlowDefinition, groupId?: string) => void;
+  setGroupId: (groupId: string) => void;
   applyTriggerTemplate: (templateDsl: FlowDefinition) => void;
   clearTrigger: () => void;
   selectNode: (nodeId: string | null) => void;
   insertNode: (target: DropTarget, node: FlowNode) => void;
   moveNode: (nodeId: string, target: DropTarget) => void;
   updateNode: (nodeId: string, updater: (node: FlowNode) => void) => void;
+  updateSettings: (updater: (settings: FlowSettings) => void) => void;
   deleteNode: (nodeId: string) => void;
   duplicateNode: (nodeId: string) => void;
   copySelectedNode: () => void;
@@ -136,6 +139,11 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       past: [],
       future: [],
     });
+  },
+
+  setGroupId: (groupId) => {
+    if (get().groupId === groupId) return;
+    set({ groupId, isDirty: true });
   },
 
   applyTriggerTemplate: (templateDsl) => {
@@ -243,6 +251,19 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       past: pushPast(past, dsl),
       future: [],
       selectedNodeId: getNodePath(next, target),
+      isDirty: true,
+    });
+  },
+
+  updateSettings: (updater) => {
+    const { dsl, past } = get();
+    if (!dsl) return;
+    const next = structuredClone(dsl);
+    updater(next.settings);
+    set({
+      dsl: next,
+      past: pushPast(past, dsl),
+      future: [],
       isDirty: true,
     });
   },

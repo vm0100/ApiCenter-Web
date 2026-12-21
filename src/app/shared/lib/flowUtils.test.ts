@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildAssignableVariableTree,
+  buildFlowGroupPathOptions,
   canDropNode,
   collectAssignableVariableOptions,
   collectAvailableVariables,
+  collectFlowGroupSubtreeIds,
   extractLoopIterationCounts,
   extractScopeIterations,
   findFirstFailureFocus,
+  findFlowGroupPath,
   findNodeLocation,
   flattenFlowGroups,
+  getSubtreeFlowCount,
   getVarDeclareSchema,
   indexRecordsByScope,
   instantiateConnectorNode,
@@ -447,6 +451,72 @@ describe('flowUtils variable schema propagation', () => {
     );
   });
 
+  it('computes subtree ids, counts, path options, and excludes subtree to avoid cycles', () => {
+    const tree = [
+      {
+        groupId: 'grp_ecom',
+        parentId: null,
+        name: '电商项目',
+        sortOrder: 1,
+        flowCount: 1,
+        children: [
+          {
+            groupId: 'grp_order',
+            parentId: 'grp_ecom',
+            name: '订单模块',
+            sortOrder: 1,
+            flowCount: 2,
+            children: [
+              {
+                groupId: 'grp_refund',
+                parentId: 'grp_order',
+                name: '售后退款',
+                sortOrder: 1,
+                flowCount: 3,
+                children: [],
+              },
+            ],
+          },
+          {
+            groupId: 'grp_pay',
+            parentId: 'grp_ecom',
+            name: '支付模块',
+            sortOrder: 2,
+            flowCount: 4,
+            children: [],
+          },
+        ],
+      },
+      {
+        groupId: 'grp_common',
+        parentId: null,
+        name: '公共服务',
+        sortOrder: 2,
+        flowCount: 5,
+        children: [],
+      },
+    ];
+
+    assert.deepEqual(collectFlowGroupSubtreeIds(tree, 'grp_order'), ['grp_order', 'grp_refund']);
+    assert.deepEqual(collectFlowGroupSubtreeIds(tree, 'grp_missing'), []);
+    assert.equal(getSubtreeFlowCount(tree[0]), 10);
+    assert.equal(getSubtreeFlowCount(tree[0].children![0]), 5);
+    assert.equal(findFlowGroupPath(tree, 'grp_refund'), '电商项目 / 订单模块 / 售后退款');
+    assert.equal(findFlowGroupPath(tree, 'grp_missing'), null);
+    assert.deepEqual(buildFlowGroupPathOptions(tree), [
+      { value: 'grp_ecom', label: '电商项目' },
+      { value: 'grp_order', label: '电商项目 / 订单模块' },
+      { value: 'grp_refund', label: '电商项目 / 订单模块 / 售后退款' },
+      { value: 'grp_pay', label: '电商项目 / 支付模块' },
+      { value: 'grp_common', label: '公共服务' },
+    ]);
+    assert.deepEqual(buildFlowGroupPathOptions(tree, 'grp_order'), [
+      { value: 'grp_ecom', label: '电商项目' },
+      { value: 'grp_pay', label: '电商项目 / 支付模块' },
+      { value: 'grp_common', label: '公共服务' },
+    ]);
+  });
+
   it('shows subtitles only for entry/exit nodes and hides subtitles for intermediate nodes', () => {
     const flow = buildMinimalFlow();
     assert.equal(summarizeNodeSubtitle(flow.trigger), 'POST /v1/test');
@@ -587,9 +657,9 @@ describe('flowUtils variable schema propagation', () => {
     assert.deepEqual(extractLoopIterationCounts(nodes, '判断/高额/遍历订单'), [0, 2]);
   });
 
-  it('instantiates all 14 descriptor node types cleanly with isolated config objects', () => {
+  it('instantiates all 16 descriptor node types cleanly with isolated config objects', () => {
     const store = createInitialStore();
-    assert.equal(store.nodeDescriptors.length, 14);
+    assert.equal(store.nodeDescriptors.length, 16);
     const apiFlow = buildMinimalFlow();
     const cronFlow = { ...buildMinimalFlow(), triggerType: 'cron' as const };
 
@@ -774,6 +844,67 @@ describe('flowUtils variable schema propagation', () => {
     assert.deepEqual(originalCond.config.branches[0].rules?.[0].right, {
       sourceType: 'const',
       value: '1',
+    });
+  });
+
+  it('traverses while containers, exposes iterations/broken outputs, and normalizes while rule consts', () => {
+    const flow = buildMinimalFlow();
+    flow.steps.push(
+      {
+        name: '轮询条件',
+        type: 'while',
+        config: {
+          logic: 'and',
+          maxIterations: 10,
+          rules: [
+            {
+              left: { sourceType: 'select', path: 'vars.retryCount' },
+              operator: 'lt',
+              right: { sourceType: 'const', value: '5' },
+            },
+          ],
+          steps: [
+            { name: '循环体赋值', type: 'var_assign', config: { assignments: [] } },
+            { name: '跳出', type: 'loop_break', config: {} },
+          ],
+        },
+      },
+      makeStep('后续步骤'),
+    );
+
+    assert.deepEqual(findNodeLocation(flow, '轮询条件/循环体赋值'), {
+      parentNodeId: '轮询条件',
+      slot: 'steps',
+      index: 0,
+    });
+    assert.deepEqual(findNodeLocation(flow, '轮询条件/跳出'), {
+      parentNodeId: '轮询条件',
+      slot: 'steps',
+      index: 1,
+    });
+
+    const whileNode = flow.steps[2];
+    const breakNode = whileNode.type === 'while' ? whileNode.config.steps[1] : null;
+    assert.ok(breakNode);
+    assert.equal(summarizeNodeSubtitle(whileNode), '');
+    assert.equal(summarizeNodeSubtitle(breakNode), '');
+
+    const afterVars = collectAvailableVariables(flow, '后续步骤', []);
+    const stepsGroup = afterVars.find((r) => r.key === 'steps');
+    const whileOutput = stepsGroup?.children
+      ?.find((c) => c.key === '轮询条件')
+      ?.children?.find((c) => c.key === 'output');
+    assert.equal(whileOutput?.children?.find((c) => c.key === 'iterations')?.dataType, 'integer');
+
+    const innerVars = collectAvailableVariables(flow, '轮询条件/跳出', []);
+    assert.ok(innerVars.find((r) => r.key === 'vars')?.children?.find((c) => c.key === 'retryCount'));
+
+    const normalized = normalizeConditionRuleConstValues(flow, []);
+    const normWhile = normalized.steps[2];
+    assert.equal(normWhile.type, 'while');
+    assert.deepEqual(normWhile.config.rules[0].right, {
+      sourceType: 'const',
+      value: 5,
     });
   });
 });

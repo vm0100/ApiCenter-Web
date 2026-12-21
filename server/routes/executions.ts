@@ -108,5 +108,23 @@ export function createExecutionsRouter(store: ApiCenterStore): Router {
     res.json(toCronJobDto(flow));
   });
 
+  router.post('/cron-jobs/:flowId/executions/:executionId/cancel', (req, res) => {
+    const flow = store.flows.find((f) => f.flowId === req.params.flowId);
+    if (!flow) {
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', `编排 '${req.params.flowId}' 不存在。`);
+      return;
+    }
+    const exec = store.executions.find(
+      (e) => e.flowId === flow.flowId && e.executionId === req.params.executionId,
+    );
+    if (!exec || exec.status !== 'running') {
+      sendApiError(res, 409, 'CRON_NOT_RUNNING', `定时任务执行实例 '${req.params.executionId}' 已结束或不存在。`);
+      return;
+    }
+    exec.status = 'cancelled';
+    exec.finishedAt = new Date().toISOString();
+    res.status(204).end();
+  });
+
   return router;
 }

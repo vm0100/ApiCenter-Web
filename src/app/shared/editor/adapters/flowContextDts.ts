@@ -3,6 +3,15 @@ import type { EditorExtraLib } from '../core/monacoConfig';
 
 const FLOW_CONTEXT_DTS_PATH = 'ts:apicenter/flow-context.d.ts';
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const CATCH_ERROR_TYPE = `{
+  readonly code: string;
+  readonly message: string;
+  readonly nodeId?: string;
+  readonly nodeName?: string;
+  readonly scopePath?: string;
+  readonly httpStatus?: number | null;
+  readonly details?: unknown;
+}`;
 
 function escapeJsDoc(text: string): string {
   return text.replace(/\*\//g, '* /').replace(/\r?\n/g, ' ').trim();
@@ -116,8 +125,12 @@ export function buildFlowContextDts(variables?: VariableTreeNode[]): EditorExtra
   for (const root of variables ?? []) {
     if (!IDENTIFIER_RE.test(root.key) || declaredKeys.has(root.key)) continue;
     declaredKeys.add(root.key);
+    const doc = root.description ? `/** ${escapeJsDoc(root.description)} */\n` : '';
+    if (root.key === 'error') {
+      declarations.push(`${doc}declare const error: ${CATCH_ERROR_TYPE};`);
+      continue;
+    }
     const targetRoot = root.key === 'steps' ? buildNestedStepsRootForDts(root) : root;
-    const doc = targetRoot.description ? `/** ${escapeJsDoc(targetRoot.description)} */\n` : '';
     declarations.push(`${doc}declare const ${targetRoot.key}: ${renderTsType(targetRoot, 0)};`);
   }
 

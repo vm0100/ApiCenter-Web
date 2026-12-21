@@ -1,5 +1,6 @@
 import { apiRequest } from '@/app/core/http/client';
 import type {
+  CronJobDto,
   ExecutionDetailDto,
   FlowDefinition,
   FlowDetailDto,
@@ -27,10 +28,34 @@ export function listFlowGroups(): Promise<FlowGroupDto[]> {
   return apiRequest<FlowGroupDto[]>('/flow-groups');
 }
 
-export function createFlowGroup(name: string): Promise<FlowGroupDto> {
+export function createFlowGroup(payload: {
+  name: string;
+  parentId?: string | null;
+  sortOrder?: number;
+}): Promise<FlowGroupDto> {
   return apiRequest<FlowGroupDto>('/flow-groups', {
     method: 'POST',
-    body: { name },
+    body: payload,
+  });
+}
+
+export function updateFlowGroup(
+  groupId: string,
+  payload: {
+    name: string;
+    parentId?: string | null;
+    sortOrder?: number;
+  },
+): Promise<FlowGroupDto> {
+  return apiRequest<FlowGroupDto>(`/flow-groups/${groupId}`, {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export function deleteFlowGroup(groupId: string): Promise<void> {
+  return apiRequest<void>(`/flow-groups/${groupId}`, {
+    method: 'DELETE',
   });
 }
 
@@ -85,6 +110,7 @@ export function updateFlowDraft(
   flowId: string,
   payload: {
     name: string;
+    groupId?: string;
     description?: string;
     tags?: string[];
     layoutMode?: 'vertical';
@@ -200,6 +226,24 @@ export function previewCronNextRuns(
 
 export function triggerCronJob(flowId: string): Promise<{ executionId: string; traceId: string }> {
   return apiRequest<{ executionId: string; traceId: string }>(`/cron-jobs/${flowId}/trigger`, {
+    method: 'POST',
+  });
+}
+
+export function pauseCronJob(flowId: string): Promise<CronJobDto> {
+  return apiRequest<CronJobDto>(`/cron-jobs/${flowId}/pause`, {
+    method: 'POST',
+  });
+}
+
+export function resumeCronJob(flowId: string): Promise<CronJobDto> {
+  return apiRequest<CronJobDto>(`/cron-jobs/${flowId}/resume`, {
+    method: 'POST',
+  });
+}
+
+export function cancelCronExecution(flowId: string, executionId: string): Promise<void> {
+  return apiRequest<void>(`/cron-jobs/${flowId}/executions/${executionId}/cancel`, {
     method: 'POST',
   });
 }

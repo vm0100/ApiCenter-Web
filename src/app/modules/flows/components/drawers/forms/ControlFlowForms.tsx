@@ -6,7 +6,13 @@ import { Label } from '@/app/shared/components/ui/label';
 import { SelectField } from '@/app/shared/components/ui/select-field';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
 import { recoerceConstSpec, resolveConditionRightExpectedType } from '@/app/shared/lib/flowUtils';
-import type { FlowNode } from '@/app/shared/types/apicenter';
+import type {
+  ConditionRule,
+  FlowNode,
+  JsPackageDto,
+  ScriptModuleDto,
+  VariableTreeNode,
+} from '@/app/shared/types/apicenter';
 import { ParamMappingEditor } from '../../expression/ParamMappingEditor';
 import { findVariableTrailByPath } from '../../expression/VariableTreeList';
 import type { NodeFormBaseProps } from '../nodeFormTypes';
@@ -26,6 +32,153 @@ const CONDITION_OPERATOR_OPTIONS = [
   { value: 'in', label: '属于列表' },
 ];
 
+const CONDITION_LOGIC_OPTIONS = [
+  { value: 'and', label: '满足全部条件 (AND)' },
+  { value: 'or', label: '满足任一条件 (OR)' },
+];
+
+interface ConditionRuleListEditorProps {
+  rules: ConditionRule[];
+  variables: VariableTreeNode[];
+  scriptModules: ScriptModuleDto[];
+  jsPackages: JsPackageDto[];
+  readOnly?: boolean;
+  title?: string;
+  onAddRule: () => void;
+  onUpdateRule: (ruleIndex: number, updater: (rule: ConditionRule) => void) => void;
+  onRemoveRule: (ruleIndex: number) => void;
+}
+
+function ConditionRuleListEditor({
+  rules,
+  variables,
+  scriptModules,
+  jsPackages,
+  readOnly,
+  title = '规则条件',
+  onAddRule,
+  onUpdateRule,
+  onRemoveRule,
+}: ConditionRuleListEditorProps) {
+  const getLeftDataType = (left: { sourceType: string; path?: string }) =>
+    left.sourceType === 'select' && left.path
+      ? findVariableTrailByPath(variables, left.path)?.at(-1)?.dataType
+      : undefined;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-medium text-muted-foreground">{title}</span>
+        {!readOnly && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={onAddRule}
+            className="h-6 px-1.5 text-[11px] text-primary hover:bg-primary/10 hover:text-primary"
+          >
+            <Plus className="h-3 w-3" />
+            添加规则
+          </Button>
+        )}
+      </div>
+      {rules.map((r, rIdx) => (
+        <div key={rIdx} className="flex items-center gap-1.5 rounded-lg bg-muted/60 p-2">
+          <div className="min-w-0 flex-1">
+            <ParamMappingEditor
+              scriptModules={scriptModules}
+              jsPackages={jsPackages}
+              label="判断对象"
+              hideLabel
+              value={r.left}
+              onChange={(v) =>
+                onUpdateRule(rIdx, (rule) => {
+                  rule.left = v;
+                  if (
+                    rule.operator !== 'is_empty' &&
+                    rule.operator !== 'is_not_empty' &&
+                    rule.right?.sourceType === 'const'
+                  ) {
+                    rule.right = recoerceConstSpec(
+                      rule.right,
+                      resolveConditionRightExpectedType(rule.operator, getLeftDataType(v)),
+                    );
+                  }
+                })
+              }
+              variables={variables}
+              compact
+            />
+          </div>
+          <div className="w-[96px] shrink-0">
+            <SelectField
+              size="sm"
+              value={r.operator}
+              disabled={readOnly}
+              onValueChange={(next) =>
+                onUpdateRule(rIdx, (rule) => {
+                  rule.operator = next as ConditionRule['operator'];
+                  if (next === 'is_empty' || next === 'is_not_empty') {
+                    delete rule.right;
+                  } else {
+                    if (!rule.right) {
+                      rule.right = { sourceType: 'const', value: '' };
+                    }
+                    if (rule.right.sourceType === 'const') {
+                      rule.right = recoerceConstSpec(
+                        rule.right,
+                        resolveConditionRightExpectedType(next, getLeftDataType(rule.left)),
+                      );
+                    }
+                  }
+                })
+              }
+              options={CONDITION_OPERATOR_OPTIONS}
+            />
+          </div>
+          {r.operator !== 'is_empty' && r.operator !== 'is_not_empty' && (() => {
+            const rightExpectedType = resolveConditionRightExpectedType(
+              r.operator,
+              getLeftDataType(r.left),
+            );
+            return (
+              <div className="min-w-0 flex-1">
+                <ParamMappingEditor
+                  scriptModules={scriptModules}
+                  jsPackages={jsPackages}
+                  label="对比值"
+                  hideLabel
+                  expectedType={rightExpectedType}
+                  value={r.right ?? { sourceType: 'const', value: '' }}
+                  onChange={(v) =>
+                    onUpdateRule(rIdx, (rule) => {
+                      rule.right = v;
+                    })
+                  }
+                  variables={variables}
+                  compact
+                />
+              </div>
+            );
+          })()}
+          {!readOnly && rules.length > 1 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => onRemoveRule(rIdx)}
+              className="shrink-0 text-muted-foreground hover:text-destructive"
+              title="删除规则"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ConditionForm({
   node,
   variables,
@@ -34,11 +187,6 @@ export function ConditionForm({
   readOnly,
   mutate,
 }: NodeFormBaseProps<Extract<FlowNode, { type: 'condition' }>>) {
-  const getLeftDataType = (left: { sourceType: string; path?: string }) =>
-    left.sourceType === 'select' && left.path
-      ? findVariableTrailByPath(variables, left.path)?.at(-1)?.dataType
-      : undefined;
-
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between">
@@ -108,140 +256,38 @@ export function ConditionForm({
             </div>
 
             {!b.isDefault && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-muted-foreground">规则条件</span>
-                  {!readOnly && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() =>
-                        mutate((d) => {
-                          if (d.type !== 'condition') return;
-                          const target = d.config.branches[idx];
-                          target.mode = 'rules';
-                          target.rules = [
-                            ...(target.rules ?? []),
-                            { left: { sourceType: 'const', value: '' }, operator: 'is_not_empty' },
-                          ];
-                        })
-                      }
-                      className="h-6 px-1.5 text-[11px] text-primary hover:bg-primary/10 hover:text-primary"
-                    >
-                      <Plus className="h-3 w-3" />
-                      添加规则
-                    </Button>
-                  )}
-                </div>
-                {(b.rules ?? []).map((r, rIdx) => (
-                  <div key={rIdx} className="flex items-center gap-1.5 rounded-lg bg-muted/60 p-2">
-                    <div className="min-w-0 flex-1">
-                      <ParamMappingEditor
-                        scriptModules={scriptModules}
-                        jsPackages={jsPackages}
-                        label="判断对象"
-                        hideLabel
-                        value={r.left}
-                        onChange={(v) =>
-                          mutate((d) => {
-                            if (d.type === 'condition' && d.config.branches[idx].rules) {
-                              const rule = d.config.branches[idx].rules![rIdx];
-                              rule.left = v;
-                              if (
-                                rule.operator !== 'is_empty' &&
-                                rule.operator !== 'is_not_empty' &&
-                                rule.right?.sourceType === 'const'
-                              ) {
-                                rule.right = recoerceConstSpec(
-                                  rule.right,
-                                  resolveConditionRightExpectedType(rule.operator, getLeftDataType(v)),
-                                );
-                              }
-                            }
-                          })
-                        }
-                        variables={variables}
-                        compact
-                      />
-                    </div>
-                    <div className="w-[96px] shrink-0">
-                      <SelectField
-                        size="sm"
-                        value={r.operator}
-                        disabled={readOnly}
-                        onValueChange={(next) =>
-                          mutate((d) => {
-                            if (d.type === 'condition' && d.config.branches[idx].rules) {
-                              const rule = d.config.branches[idx].rules![rIdx];
-                              rule.operator = next as typeof r.operator;
-                              if (next === 'is_empty' || next === 'is_not_empty') {
-                                delete rule.right;
-                              } else {
-                                if (!rule.right) {
-                                  rule.right = { sourceType: 'const', value: '' };
-                                }
-                                if (rule.right.sourceType === 'const') {
-                                  rule.right = recoerceConstSpec(
-                                    rule.right,
-                                    resolveConditionRightExpectedType(next, getLeftDataType(rule.left)),
-                                  );
-                                }
-                              }
-                            }
-                          })
-                        }
-                        options={CONDITION_OPERATOR_OPTIONS}
-                      />
-                    </div>
-                    {r.operator !== 'is_empty' && r.operator !== 'is_not_empty' && (() => {
-                      const rightExpectedType = resolveConditionRightExpectedType(
-                        r.operator,
-                        getLeftDataType(r.left),
-                      );
-                      return (
-                        <div className="min-w-0 flex-1">
-                          <ParamMappingEditor
-                            scriptModules={scriptModules}
-                            jsPackages={jsPackages}
-                            label="对比值"
-                            hideLabel
-                            expectedType={rightExpectedType}
-                            value={r.right ?? { sourceType: 'const', value: '' }}
-                            onChange={(v) =>
-                              mutate((d) => {
-                                if (d.type === 'condition' && d.config.branches[idx].rules) {
-                                  d.config.branches[idx].rules![rIdx].right = v;
-                                }
-                              })
-                            }
-                            variables={variables}
-                            compact
-                          />
-                        </div>
-                      );
-                    })()}
-                    {!readOnly && (b.rules?.length ?? 0) > 1 && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() =>
-                          mutate((d) => {
-                            if (d.type === 'condition' && d.config.branches[idx].rules) {
-                              d.config.branches[idx].rules!.splice(rIdx, 1);
-                            }
-                          })
-                        }
-                        className="shrink-0 text-muted-foreground hover:text-destructive"
-                        title="删除规则"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <ConditionRuleListEditor
+                rules={b.rules ?? []}
+                variables={variables}
+                scriptModules={scriptModules}
+                jsPackages={jsPackages}
+                readOnly={readOnly}
+                onAddRule={() =>
+                  mutate((d) => {
+                    if (d.type !== 'condition') return;
+                    const target = d.config.branches[idx];
+                    target.mode = 'rules';
+                    target.rules = [
+                      ...(target.rules ?? []),
+                      { left: { sourceType: 'const', value: '' }, operator: 'is_not_empty' },
+                    ];
+                  })
+                }
+                onUpdateRule={(rIdx, updater) =>
+                  mutate((d) => {
+                    if (d.type === 'condition' && d.config.branches[idx].rules) {
+                      updater(d.config.branches[idx].rules![rIdx]);
+                    }
+                  })
+                }
+                onRemoveRule={(rIdx) =>
+                  mutate((d) => {
+                    if (d.type === 'condition' && d.config.branches[idx].rules) {
+                      d.config.branches[idx].rules!.splice(rIdx, 1);
+                    }
+                  })
+                }
+              />
             )}
           </div>
         ))}
@@ -273,9 +319,150 @@ export function ForeachForm({
         }
         variables={variables}
       />
+      <div className="flex items-center gap-3">
+        <Label className="w-24 shrink-0 text-[11.5px] text-muted-foreground">最大迭代次数</Label>
+        <div className="min-w-0 flex-1">
+          <Input
+            type="number"
+            min={1}
+            max={10000}
+            placeholder="默认不限制（1~10000）"
+            value={node.config.maxIterations ?? ''}
+            onChange={(e) =>
+              mutate((d) => {
+                if (d.type !== 'foreach') return;
+                if (e.target.value === '') delete d.config.maxIterations;
+                else d.config.maxIterations = Number(e.target.value);
+              })
+            }
+            className="font-mono tabular-nums"
+          />
+        </div>
+      </div>
+      <div className="flex items-center gap-3">
+        <Label className="w-24 shrink-0 text-[11.5px] text-muted-foreground">最大并发数</Label>
+        <div className="min-w-0 flex-1">
+          <Input
+            type="number"
+            min={1}
+            max={32}
+            placeholder="默认 1（1~32）"
+            value={node.config.maxConcurrency ?? ''}
+            onChange={(e) =>
+              mutate((d) => {
+                if (d.type !== 'foreach') return;
+                if (e.target.value === '') delete d.config.maxConcurrency;
+                else d.config.maxConcurrency = Number(e.target.value);
+              })
+            }
+            className="font-mono tabular-nums"
+          />
+        </div>
+      </div>
       <p className="text-[11px] text-muted-foreground">
         循环体内可直接使用 <code className="font-mono">item</code>（当前元素）与{' '}
-        <code className="font-mono">index</code>（当前索引）。
+        <code className="font-mono">index</code>（当前索引）；当{' '}
+        <code className="font-mono">maxConcurrency &gt; 1</code> 时并发执行且禁止使用{' '}
+        <code className="font-mono">loop_break</code>。
+      </p>
+    </section>
+  );
+}
+
+export function WhileForm({
+  node,
+  variables,
+  scriptModules,
+  jsPackages,
+  readOnly,
+  mutate,
+}: NodeFormBaseProps<Extract<FlowNode, { type: 'while' }>>) {
+  return (
+    <section className="space-y-4">
+      <div className="flex items-center gap-3">
+        <Label className="w-24 shrink-0 text-[11.5px] text-muted-foreground">逻辑关系</Label>
+        <div className="min-w-0 flex-1">
+          <SelectField
+            size="sm"
+            value={node.config.logic ?? 'and'}
+            disabled={readOnly}
+            onValueChange={(next) =>
+              mutate((d) => {
+                if (d.type === 'while') d.config.logic = next as 'and' | 'or';
+              })
+            }
+            options={CONDITION_LOGIC_OPTIONS}
+          />
+        </div>
+      </div>
+      <div className="flex items-center gap-3">
+        <Label className="w-24 shrink-0 text-[11.5px] text-muted-foreground">最大循环次数</Label>
+        <div className="min-w-0 flex-1">
+          <Input
+            type="number"
+            min={1}
+            max={1000}
+            value={node.config.maxIterations ?? 100}
+            onChange={(e) =>
+              mutate((d) => {
+                if (d.type !== 'while') return;
+                if (e.target.value === '') delete d.config.maxIterations;
+                else d.config.maxIterations = Number(e.target.value);
+              })
+            }
+            className="font-mono tabular-nums"
+          />
+        </div>
+      </div>
+      <div className="border-t border-border/70 pt-3.5">
+        <ConditionRuleListEditor
+          title="循环条件"
+          rules={node.config.rules}
+          variables={variables}
+          scriptModules={scriptModules}
+          jsPackages={jsPackages}
+          readOnly={readOnly}
+          onAddRule={() =>
+            mutate((d) => {
+              if (d.type !== 'while') return;
+              d.config.rules.push({
+                left: { sourceType: 'const', value: '' },
+                operator: 'is_not_empty',
+              });
+            })
+          }
+          onUpdateRule={(rIdx, updater) =>
+            mutate((d) => {
+              if (d.type === 'while') updater(d.config.rules[rIdx]);
+            })
+          }
+          onRemoveRule={(rIdx) =>
+            mutate((d) => {
+              if (d.type === 'while') d.config.rules.splice(rIdx, 1);
+            })
+          }
+        />
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        每轮开始前校验条件（受 <code className="font-mono">maxIterations</code> 1~1000 上限保护），执行完成后输出{' '}
+        <code className="font-mono">iterations</code>；循环体内可通过{' '}
+        <code className="font-mono">loop_break</code> 提前跳出。
+      </p>
+    </section>
+  );
+}
+
+export function LoopBreakForm() {
+  return (
+    <section className="space-y-2 rounded-lg border border-border/70 bg-muted/40 p-3 text-[11.5px] leading-relaxed text-muted-foreground">
+      <p>
+        立即中断当前最内层串行 <code className="font-mono text-foreground">foreach</code> 或{' '}
+        <code className="font-mono text-foreground">while</code> 循环，继续执行循环后续步骤。
+      </p>
+      <p>
+        仅允许放置在串行循环容器内部，禁止在 <code className="font-mono text-foreground">parallel</code> 或并发{' '}
+        <code className="font-mono text-foreground">foreach</code>（<code className="font-mono">maxConcurrency &gt; 1</code>）内使用。节点输出{' '}
+        <code className="font-mono text-foreground">{'{ broken: true }'}</code>。
       </p>
     </section>
   );

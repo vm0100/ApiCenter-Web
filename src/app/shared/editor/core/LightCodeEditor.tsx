@@ -11,8 +11,8 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from '@/app/shared/components/ui/code-block';
-import { useHighlightedCode } from '@/app/shared/composables/use-highlighted-code';
-import { useClipboard } from '@/app/shared/composables/useClipboard';
+import { useHighlightedCode } from '@/app/shared/hooks/use-highlighted-code';
+import { useClipboard } from '@/app/shared/hooks/useClipboard';
 import { cn } from '@/app/shared/lib/utils';
 import {
   activateEditorExtraLibs,

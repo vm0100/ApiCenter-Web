@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Lock, Plus, Search, Trash2 } from 'lucide-react';
-import { createVariable, deleteVariable, listVariables } from '@/app/modules/variables/api';
+import { Lock, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import {
+  createVariable,
+  deleteVariable,
+  listVariables,
+  updateVariable,
+} from '@/app/modules/variables/api';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Checkbox } from '@/app/shared/components/ui/checkbox';
@@ -32,19 +37,65 @@ const VALUE_TYPE_OPTIONS = [
   { value: 'json', label: 'json' },
 ] as const;
 
-export function VariablesPage() {
-  const [vars, setVars] = useState<GlobalVariableDto[]>([]);
-  const [search, setSearch] = useState('');
-  const [showCreate, setShowCreate] = useState(false);
-  const [formErrors, setFormErrors] = useState<{ varKey?: string; value?: string }>({});
-  const [form, setForm] = useState({
+type SecretEditMode = 'keep' | 'set' | 'clear';
+
+const SECRET_MODE_OPTIONS = [
+  { value: 'keep', label: '保持不变' },
+  { value: 'set', label: '设置新值' },
+  { value: 'clear', label: '清除密钥' },
+] as const;
+
+function createEmptyForm() {
+  return {
     varKey: '',
     valueType: 'string' as GlobalVariableDto['valueType'],
     isSecret: false,
     value: '',
     groupName: '全局默认',
     description: '',
-  });
+  };
+}
+
+function toValueInput(valueType: GlobalVariableDto['valueType'], value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (valueType === 'json') return JSON.stringify(value);
+  return String(value);
+}
+
+function parseVariableValue(
+  valueType: GlobalVariableDto['valueType'],
+  rawValue: string,
+): { value?: unknown; error?: string } {
+  if (valueType === 'number') {
+    if (rawValue.trim() === '' || Number.isNaN(Number(rawValue))) {
+      return { error: '请输入有效的数字' };
+    }
+    return { value: Number(rawValue) };
+  }
+  if (valueType === 'boolean') {
+    if (rawValue !== 'true' && rawValue !== 'false') {
+      return { error: '布尔值仅支持 true 或 false' };
+    }
+    return { value: rawValue === 'true' };
+  }
+  if (valueType === 'json') {
+    try {
+      return { value: JSON.parse(rawValue || '{}') };
+    } catch {
+      return { error: 'JSON 值格式错误' };
+    }
+  }
+  return { value: rawValue };
+}
+
+export function VariablesPage() {
+  const [vars, setVars] = useState<GlobalVariableDto[]>([]);
+  const [search, setSearch] = useState('');
+  const [showCreate, setShowCreate] = useState(false);
+  const [editingVar, setEditingVar] = useState<GlobalVariableDto | null>(null);
+  const [secretMode, setSecretMode] = useState<SecretEditMode>('keep');
+  const [formErrors, setFormErrors] = useState<{ varKey?: string; value?: string }>({});
+  const [form, setForm] = useState(createEmptyForm);
 
   const load = useCallback(
     async (isActive: () => boolean = () => true) => {
@@ -80,26 +131,8 @@ export function VariablesPage() {
       nextErrors.varKey = '仅支持字母、数字与下划线，且不能以数字开头';
     }
 
-    let parsedVal: unknown = form.value;
-    if (form.valueType === 'number') {
-      if (form.value.trim() === '' || Number.isNaN(Number(form.value))) {
-        nextErrors.value = '请输入有效的数字';
-      } else {
-        parsedVal = Number(form.value);
-      }
-    } else if (form.valueType === 'boolean') {
-      if (form.value !== 'true' && form.value !== 'false') {
-        nextErrors.value = '布尔值仅支持 true 或 false';
-      } else {
-        parsedVal = form.value === 'true';
-      }
-    } else if (form.valueType === 'json') {
-      try {
-        parsedVal = JSON.parse(form.value || '{}');
-      } catch {
-        nextErrors.value = 'JSON 值格式错误';
-      }
-    }
+    const parsed = parseVariableValue(form.valueType, form.value);
+    if (parsed.error) nextErrors.value = parsed.error;
 
     if (Object.keys(nextErrors).length > 0) {
       setFormErrors(nextErrors);
@@ -108,17 +141,68 @@ export function VariablesPage() {
 
     setFormErrors({});
     try {
-      await createVariable({ ...form, varKey: form.varKey.trim(), value: parsedVal });
+      await createVariable({ ...form, varKey: form.varKey.trim(), value: parsed.value });
       setShowCreate(false);
-      setForm({
-        varKey: '',
-        valueType: 'string',
-        isSecret: false,
-        value: '',
-        groupName: '全局默认',
-        description: '',
-      });
+      setForm(createEmptyForm());
       toast.success('全局变量已创建');
+      load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const openEdit = (v: GlobalVariableDto) => {
+    setEditingVar(v);
+    setShowCreate(false);
+    setFormErrors({});
+    setSecretMode('keep');
+    setForm({
+      varKey: v.varKey,
+      valueType: v.valueType,
+      isSecret: v.isSecret,
+      value: v.isSecret ? '' : toValueInput(v.valueType, v.value),
+      groupName: v.groupName,
+      description: v.description ?? '',
+    });
+  };
+
+  const handleUpdate = async () => {
+    if (!editingVar) return;
+
+    let payload: Parameters<typeof updateVariable>[1];
+    if (editingVar.isSecret) {
+      payload = {
+        valueType: form.valueType,
+        isSecret: true,
+        secretValue:
+          secretMode === 'set'
+            ? { mode: 'set', value: form.value }
+            : { mode: secretMode },
+        groupName: form.groupName,
+        description: form.description,
+      };
+    } else {
+      const parsed = parseVariableValue(form.valueType, form.value);
+      if (parsed.error) {
+        setFormErrors({ value: parsed.error });
+        return;
+      }
+      payload = {
+        valueType: form.valueType,
+        isSecret: false,
+        value: parsed.value,
+        groupName: form.groupName,
+        description: form.description,
+      };
+    }
+
+    setFormErrors({});
+    try {
+      await updateVariable(editingVar.variableId, payload, editingVar.rowVersion);
+      setEditingVar(null);
+      setSecretMode('keep');
+      setForm(createEmptyForm());
+      toast.success('全局变量已更新');
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -135,6 +219,8 @@ export function VariablesPage() {
     }
   };
 
+  const editingSecretEcho = editingVar?.isSecret ? (editingVar.value as SecretEchoValue) : null;
+
   return (
     <div className="flex h-full w-full flex-col bg-card">
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
@@ -144,6 +230,7 @@ export function VariablesPage() {
         <Button
           type="button"
           onClick={() => {
+            setEditingVar(null);
             setFormErrors({});
             setShowCreate(true);
           }}
@@ -206,16 +293,29 @@ export function VariablesPage() {
                   </TableCell>
                   <TableCell className="px-4 py-2.5 text-muted-foreground">{v.description}</TableCell>
                   <TableCell className="px-4 py-2.5 text-right">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => handleDelete(v)}
-                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                      title="删除变量"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    <div className="inline-flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => openEdit(v)}
+                        className="text-muted-foreground hover:text-primary"
+                        title="编辑变量"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        编辑
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => handleDelete(v)}
+                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        title="删除变量"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               );
@@ -224,10 +324,21 @@ export function VariablesPage() {
         </Table>
       </div>
 
-      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+      <Dialog
+        open={showCreate || editingVar !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setShowCreate(false);
+            setEditingVar(null);
+            setSecretMode('keep');
+            setFormErrors({});
+            if (editingVar) setForm(createEmptyForm());
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>新建全局变量</DialogTitle>
+            <DialogTitle>{editingVar ? '编辑全局变量' : '新建全局变量'}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3 p-5">
             <div className="space-y-1">
@@ -237,6 +348,7 @@ export function VariablesPage() {
               <Input
                 id="var-key-input"
                 autoFocus
+                disabled={editingVar !== null}
                 aria-invalid={Boolean(formErrors.varKey)}
                 value={form.varKey}
                 onChange={(e) => {
@@ -273,6 +385,7 @@ export function VariablesPage() {
               <Checkbox
                 id="var-is-secret"
                 checked={form.isSecret}
+                disabled={editingVar !== null}
                 onCheckedChange={(checked) =>
                   setForm((p) => ({ ...p, isSecret: Boolean(checked) }))
                 }
@@ -281,22 +394,70 @@ export function VariablesPage() {
                 设为敏感密钥（AES-256-GCM 加密，日志自动脱敏）
               </Label>
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="var-value-input">变量值</Label>
-              <Input
-                id="var-value-input"
-                type={form.isSecret ? 'password' : 'text'}
-                aria-invalid={Boolean(formErrors.value)}
-                value={form.value}
-                onChange={(e) => {
-                  setForm((p) => ({ ...p, value: e.target.value }));
-                  if (formErrors.value) setFormErrors((p) => ({ ...p, value: undefined }));
-                }}
-                placeholder={form.valueType === 'json' ? '{"key": "value"}' : undefined}
-                className="font-mono"
-              />
-              {formErrors.value && <p className="text-[11px] text-destructive">{formErrors.value}</p>}
-            </div>
+            {editingVar?.isSecret ? (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor="var-secret-mode-select">密钥更新方式</Label>
+                  <SelectField
+                    id="var-secret-mode-select"
+                    value={secretMode}
+                    onValueChange={(value) => {
+                      setSecretMode(value as SecretEditMode);
+                      if (formErrors.value) setFormErrors((p) => ({ ...p, value: undefined }));
+                    }}
+                    options={SECRET_MODE_OPTIONS}
+                    className="w-full"
+                  />
+                  {secretMode === 'keep' && (
+                    <p className="text-[11px] text-muted-foreground">
+                      当前状态：{editingSecretEcho?.hasValue ? '已设置密钥（保持不变）' : '未设置密钥'}
+                    </p>
+                  )}
+                  {secretMode === 'clear' && (
+                    <p className="text-[11px] text-destructive">保存后将清空该敏感变量的密钥值。</p>
+                  )}
+                </div>
+                {secretMode === 'set' && (
+                  <div className="space-y-1">
+                    <Label htmlFor="var-value-input">新密钥值</Label>
+                    <Input
+                      id="var-value-input"
+                      type="password"
+                      aria-invalid={Boolean(formErrors.value)}
+                      value={form.value}
+                      onChange={(e) => {
+                        setForm((p) => ({ ...p, value: e.target.value }));
+                        if (formErrors.value) setFormErrors((p) => ({ ...p, value: undefined }));
+                      }}
+                      placeholder="输入新的密钥值"
+                      className="font-mono"
+                    />
+                    {formErrors.value && (
+                      <p className="text-[11px] text-destructive">{formErrors.value}</p>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-1">
+                <Label htmlFor="var-value-input">变量值</Label>
+                <Input
+                  id="var-value-input"
+                  type={form.isSecret ? 'password' : 'text'}
+                  aria-invalid={Boolean(formErrors.value)}
+                  value={form.value}
+                  onChange={(e) => {
+                    setForm((p) => ({ ...p, value: e.target.value }));
+                    if (formErrors.value) setFormErrors((p) => ({ ...p, value: undefined }));
+                  }}
+                  placeholder={form.valueType === 'json' ? '{"key": "value"}' : undefined}
+                  className="font-mono"
+                />
+                {formErrors.value && (
+                  <p className="text-[11px] text-destructive">{formErrors.value}</p>
+                )}
+              </div>
+            )}
             <div className="space-y-1">
               <Label htmlFor="var-desc-input">描述</Label>
               <Input
@@ -307,10 +468,23 @@ export function VariablesPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (editingVar) {
+                  setEditingVar(null);
+                  setSecretMode('keep');
+                  setFormErrors({});
+                  setForm(createEmptyForm());
+                } else {
+                  setShowCreate(false);
+                }
+              }}
+            >
               取消
             </Button>
-            <Button type="button" onClick={handleCreate}>
+            <Button type="button" onClick={() => (editingVar ? handleUpdate() : handleCreate())}>
               保存
             </Button>
           </DialogFooter>

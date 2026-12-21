@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import type { RouteObject } from 'react-router';
-import { FlowWorkspaceLayout } from './components/layout/FlowWorkspaceLayout';
+import { FlowWorkspaceLayout } from './components/workspace/FlowWorkspaceLayout';
 import { FlowEditorPage } from './pages/FlowEditorPage';
 import { FlowListPage } from './pages/FlowListPage';
 import { FlowRunsPage } from './pages/FlowRunsPage';

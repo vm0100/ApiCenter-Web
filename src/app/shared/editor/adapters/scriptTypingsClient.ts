@@ -31,7 +31,8 @@ export function getScriptTypingsCached(
     .then((resp) => resp.files.map((f) => ({ filePath: f.filePath, content: f.content })))
     .catch((err) => {
       typingsCache.delete(key);
-      throw err;
+      console.warn('脚本类型声明加载失败，已降级为无外部类型提示', err);
+      return [] as EditorExtraLib[];
     });
 
   typingsCache.set(key, requestPromise);

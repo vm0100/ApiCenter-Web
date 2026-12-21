@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import express from 'express';
 import { createApiCenterRouter } from './apiRouter.ts';
-import { createInitialStore } from './store.ts';
+import { createInitialStore, type ApiCenterStore } from './store.ts';
 
 async function jsonFetch<T>(baseUrl: string, path: string, init?: RequestInit): Promise<{ status: number; body: T }> {
   const res = await fetch(`${baseUrl}${path}`, {
@@ -20,12 +20,13 @@ async function jsonFetch<T>(baseUrl: string, path: string, init?: RequestInit): 
 
 describe('ApiCenter mock API endpoints', () => {
   let server: http.Server;
+  let store: ApiCenterStore;
   let baseUrl = '';
 
   before(async () => {
     const app = express();
     app.use(express.json());
-    const store = createInitialStore();
+    store = createInitialStore();
     app.use('/api-center/api/v1', createApiCenterRouter(store));
 
     server = http.createServer(app);
@@ -48,7 +49,7 @@ describe('ApiCenter mock API endpoints', () => {
       '/node-descriptors',
     );
     assert.equal(all.status, 200);
-    assert.equal(all.body.length, 14);
+    assert.equal(all.body.length, 16);
 
     const byCat = await jsonFetch<Array<{ type: string; category: string }>>(
       baseUrl,
@@ -98,12 +99,28 @@ describe('ApiCenter mock API endpoints', () => {
       Array<{ actionCode: string; actionKind: string; spec: Record<string, unknown> }>
     >(baseUrl, '/connections/conn_shared_redis/actions');
     assert.equal(seededRedisActions.status, 200);
-    assert.equal(seededRedisActions.body.length, 5);
+    assert.equal(seededRedisActions.body.length, 8);
     assert.deepEqual(
       seededRedisActions.body.map((a) => a.actionCode),
-      ['get', 'set', 'del', 'incr', 'expire'],
+      ['get', 'set', 'del', 'incr', 'expire', 'set_nx', 'unlock', 'decr'],
     );
     assert.ok(seededRedisActions.body.every((a) => a.actionKind === 'redis_op'));
+
+    const availableRedis = await jsonFetch<Array<{ actionCode: string }>>(
+      baseUrl,
+      '/connections/shared_redis/actions/available',
+    );
+    assert.equal(availableRedis.status, 200);
+    assert.equal(availableRedis.body.length, 8);
+    assert.ok(availableRedis.body.some((a) => a.actionCode === 'cache_set_nx'));
+    assert.ok(availableRedis.body.some((a) => a.actionCode === 'cache_unlock'));
+    assert.ok(availableRedis.body.some((a) => a.actionCode === 'cache_decr'));
+
+    const insertSchema = await jsonFetch<{
+      outputSchema: { properties: Record<string, unknown> };
+    }>(baseUrl, '/connections/erp_mysql/actions/db_insert/schema');
+    assert.equal(insertSchema.status, 200);
+    assert.ok('lastInsertId' in insertSchema.body.outputSchema.properties);
 
     const createdRedis = await jsonFetch<{ connectionId: string }>(baseUrl, '/connections', {
       method: 'POST',
@@ -121,7 +138,7 @@ describe('ApiCenter mock API endpoints', () => {
       `/connections/${createdRedis.body.connectionId}/actions`,
     );
     assert.equal(createdRedisActions.status, 200);
-    assert.equal(createdRedisActions.body.length, 5);
+    assert.equal(createdRedisActions.body.length, 8);
 
     const createdDb = await jsonFetch<{ connectionId: string }>(baseUrl, '/connections', {
       method: 'POST',
@@ -378,24 +395,6 @@ describe('ApiCenter mock API endpoints', () => {
     assert.ok(earlyReturnNode?.defaultConfigByTrigger?.api);
     assert.ok(earlyReturnNode?.defaultConfigByTrigger?.cron);
 
-    const connTypes = await jsonFetch<
-      Array<{
-        providerType: string;
-        defaultGroupName: string;
-        defaultConfig: Record<string, unknown>;
-        namePlaceholder: string;
-        codePlaceholder: string;
-        authOptions?: Array<{ value: string; label: string }>;
-      }>
-    >(baseUrl, '/connection-types');
-    assert.equal(connTypes.status, 200);
-    const httpType = connTypes.body.find((c) => c.providerType === 'http');
-    assert.ok(httpType?.defaultGroupName);
-    assert.ok(httpType?.defaultConfig?.baseUrl);
-    assert.ok((httpType?.authOptions?.length ?? 0) > 0);
-    assert.ok(httpType?.namePlaceholder);
-    assert.ok(httpType?.codePlaceholder);
-
     const blankTpl = await jsonFetch<{ trigger: { type: string }; response: unknown }>(
       baseUrl,
       '/flows/template',
@@ -496,5 +495,288 @@ describe('ApiCenter mock API endpoints', () => {
     );
     assert.equal(createdScript.status, 201);
     assert.ok(createdScript.body.code.includes('module.exports'));
+  });
+
+  it('supports hierarchical flow group CRUD, cycle checks, subtree filtering, and removed legacy routes', async () => {
+    const rootRes = await jsonFetch<{ groupId: string }>(baseUrl, '/flow-groups', {
+      method: 'POST',
+      body: JSON.stringify({ name: '电商项目', parentId: null, sortOrder: 10 }),
+    });
+    assert.equal(rootRes.status, 201);
+
+    const childRes = await jsonFetch<{ groupId: string; parentId: string }>(baseUrl, '/flow-groups', {
+      method: 'POST',
+      body: JSON.stringify({ name: '订单子组', parentId: rootRes.body.groupId, sortOrder: 1 }),
+    });
+    assert.equal(childRes.status, 201);
+    assert.equal(childRes.body.parentId, rootRes.body.groupId);
+
+    const selfCycle = await jsonFetch<{ code: string }>(baseUrl, `/flow-groups/${rootRes.body.groupId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name: '电商项目', parentId: rootRes.body.groupId, sortOrder: 10 }),
+    });
+    assert.equal(selfCycle.status, 400);
+
+    const descCycle = await jsonFetch<{ code: string }>(baseUrl, `/flow-groups/${rootRes.body.groupId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name: '电商项目', parentId: childRes.body.groupId, sortOrder: 10 }),
+    });
+    assert.equal(descCycle.status, 400);
+
+    const deleteNonEmpty = await jsonFetch<{ code: string }>(baseUrl, `/flow-groups/${rootRes.body.groupId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(deleteNonEmpty.status, 409);
+    assert.equal(deleteNonEmpty.body.code, 'FLOW_GROUP_NOT_EMPTY');
+
+    const tpl = await jsonFetch<Record<string, unknown>>(baseUrl, '/flows/template?triggerType=api');
+    const createdFlow = await jsonFetch<{ flowId: string; groupId: string; rowVersion: number; draftDsl: Record<string, unknown> }>(
+      baseUrl,
+      '/flows',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '子组测试编排',
+          triggerType: 'api',
+          groupId: childRes.body.groupId,
+          draftDsl: tpl.body,
+        }),
+      },
+    );
+    assert.equal(createdFlow.status, 201);
+
+    const byParent = await jsonFetch<{ items: Array<{ flowId: string }> }>(
+      baseUrl,
+      `/flows?groupId=${rootRes.body.groupId}`,
+    );
+    assert.equal(byParent.status, 200);
+    assert.ok(byParent.body.items.some((f) => f.flowId === createdFlow.body.flowId));
+
+    const movedFlow = await jsonFetch<{ flow: { groupId: string } }>(
+      baseUrl,
+      `/flows/${createdFlow.body.flowId}`,
+      {
+        method: 'PUT',
+        headers: { 'If-Match': `"v${createdFlow.body.rowVersion}"` },
+        body: JSON.stringify({
+          name: '子组测试编排',
+          groupId: rootRes.body.groupId,
+          draftDsl: createdFlow.body.draftDsl,
+        }),
+      },
+    );
+    assert.equal(movedFlow.status, 200);
+    assert.equal(movedFlow.body.flow.groupId, rootRes.body.groupId);
+
+    const delChild = await fetch(`${baseUrl}/flow-groups/${childRes.body.groupId}`, { method: 'DELETE' });
+    assert.equal(delChild.status, 204);
+
+    const importRes = await fetch(`${baseUrl}/flows/import-json`, { method: 'POST' });
+    assert.equal(importRes.status, 404);
+    const exportRes = await fetch(`${baseUrl}/flows/flow_order_summary/export-json`);
+    assert.equal(exportRes.status, 404);
+    const testActionRes = await fetch(`${baseUrl}/connections/conn_erp_mysql/actions/any/test`, { method: 'POST' });
+    assert.equal(testActionRes.status, 404);
+  });
+
+  it('supports PUT /variables/:id with If-Match and secret keep/set/clear modes, plus cron cancel', async () => {
+    const createdVar = await jsonFetch<{
+      variableId: string;
+      rowVersion: number;
+      value: { hasValue: boolean };
+    }>(baseUrl, '/variables', {
+      method: 'POST',
+      body: JSON.stringify({
+        varKey: 'TEST_SECRET_KEY',
+        valueType: 'string',
+        isSecret: true,
+        value: 'initial-secret',
+        groupName: '安全',
+      }),
+    });
+    assert.equal(createdVar.status, 201);
+
+    const missingIfMatch = await jsonFetch<{ code: string }>(
+      baseUrl,
+      `/variables/${createdVar.body.variableId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ valueType: 'string', isSecret: true, secretValue: { mode: 'keep' } }),
+      },
+    );
+    assert.equal(missingIfMatch.status, 400);
+
+    const kept = await jsonFetch<{ rowVersion: number; value: { hasValue: boolean } }>(
+      baseUrl,
+      `/variables/${createdVar.body.variableId}`,
+      {
+        method: 'PUT',
+        headers: { 'If-Match': `"v${createdVar.body.rowVersion}"` },
+        body: JSON.stringify({ valueType: 'string', isSecret: true, secretValue: { mode: 'keep' } }),
+      },
+    );
+    assert.equal(kept.status, 200);
+    assert.equal(kept.body.value.hasValue, true);
+
+    const cleared = await jsonFetch<{ rowVersion: number; value: { hasValue: boolean } }>(
+      baseUrl,
+      `/variables/${createdVar.body.variableId}`,
+      {
+        method: 'PUT',
+        headers: { 'If-Match': `"v${kept.body.rowVersion}"` },
+        body: JSON.stringify({ valueType: 'string', isSecret: true, secretValue: { mode: 'clear' } }),
+      },
+    );
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.value.hasValue, false);
+
+    const setAgain = await jsonFetch<{ rowVersion: number; value: { hasValue: boolean } }>(
+      baseUrl,
+      `/variables/${createdVar.body.variableId}`,
+      {
+        method: 'PUT',
+        headers: { 'If-Match': `"v${cleared.body.rowVersion}"` },
+        body: JSON.stringify({
+          valueType: 'string',
+          isSecret: true,
+          secretValue: { mode: 'set', value: 'rotated' },
+        }),
+      },
+    );
+    assert.equal(setAgain.status, 200);
+    assert.equal(setAgain.body.value.hasValue, true);
+
+    const cronFlow = store.flows.find((f) => f.triggerType === 'cron');
+    assert.ok(cronFlow);
+    const notRunning = await jsonFetch<{ code: string }>(
+      baseUrl,
+      `/cron-jobs/${cronFlow.flowId}/executions/exec_missing/cancel`,
+      { method: 'POST' },
+    );
+    assert.equal(notRunning.status, 409);
+    assert.equal(notRunning.body.code, 'CRON_NOT_RUNNING');
+
+    const runningExec = {
+      ...store.executions[0],
+      executionId: 'exec_running_cancel_test',
+      flowId: cronFlow.flowId,
+      status: 'running' as const,
+      finishedAt: null,
+    };
+    store.executions.unshift(runningExec);
+    const cancelRes = await fetch(
+      `${baseUrl}/cron-jobs/${cronFlow.flowId}/executions/exec_running_cancel_test/cancel`,
+      { method: 'POST' },
+    );
+    assert.equal(cancelRes.status, 204);
+    assert.equal(runningExec.status, 'cancelled');
+  });
+
+  it('executes while and loop_break nodes in debug runner and enforces maxIterations cap', async () => {
+    const baseTpl = await jsonFetch<{
+      trigger: Record<string, unknown>;
+      response: Record<string, unknown>;
+      settings: Record<string, unknown>;
+    }>(baseUrl, '/flows/template?triggerType=api');
+
+    const makeDsl = (maxIterations: number, breakAt: number | null) => ({
+      ...baseTpl.body,
+      steps: [
+        {
+          name: '声明计数',
+          type: 'var_declare',
+          config: {
+            schema: {
+              type: 'object',
+              properties: { counter: { type: 'integer', default: 0 } },
+            },
+          },
+        },
+        {
+          name: '条件循环',
+          type: 'while',
+          config: {
+            logic: 'and',
+            maxIterations,
+            rules: [
+              {
+                left: { sourceType: 'select', path: 'vars.counter' },
+                operator: 'lt',
+                right: { sourceType: 'const', value: 10 },
+              },
+            ],
+            steps: [
+              {
+                name: '自增',
+                type: 'var_assign',
+                config: {
+                  assignments: [
+                    {
+                      targetPath: 'counter',
+                      value: { sourceType: 'script', expression: 'vars.counter + 1' },
+                    },
+                  ],
+                },
+              },
+              ...(breakAt !== null
+                ? [
+                    {
+                      name: '检查跳出',
+                      type: 'condition',
+                      config: {
+                        branches: [
+                          {
+                            id: 'b_break',
+                            label: '达到阈值',
+                            isDefault: false,
+                            mode: 'rules',
+                            logic: 'and',
+                            rules: [
+                              {
+                                left: { sourceType: 'select', path: 'vars.counter' },
+                                operator: 'eq',
+                                right: { sourceType: 'const', value: breakAt },
+                              },
+                            ],
+                            steps: [{ name: '跳出循环', type: 'loop_break', config: {} }],
+                          },
+                          { id: 'b_else', label: '否则', isDefault: true, mode: 'rules', steps: [] },
+                        ],
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          },
+        },
+      ],
+    });
+
+    const brokenRun = await jsonFetch<{ executionId: string; status: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/debug',
+      { method: 'POST', body: JSON.stringify({ draftDsl: makeDsl(20, 3), input: {} }) },
+    );
+    assert.equal(brokenRun.status, 200);
+    assert.equal(brokenRun.body.status, 'succeeded');
+    const brokenDetail = await jsonFetch<{
+      nodes: Array<{ nodeType: string; output: { iterations?: number; broken?: boolean } }>;
+    }>(baseUrl, `/executions/${brokenRun.body.executionId}`);
+    const whileNode = brokenDetail.body.nodes.find((n) => n.nodeType === 'while');
+    assert.equal(whileNode?.output.iterations, 3);
+    assert.ok(brokenDetail.body.nodes.some((n) => n.nodeType === 'loop_break' && n.output.broken === true));
+
+    const cappedRun = await jsonFetch<{ executionId: string; status: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/debug',
+      { method: 'POST', body: JSON.stringify({ draftDsl: makeDsl(2, null), input: {} }) },
+    );
+    assert.equal(cappedRun.status, 200);
+    assert.equal(cappedRun.body.status, 'failed');
+    const cappedDetail = await jsonFetch<{ errorSummary: { code: string } }>(
+      baseUrl,
+      `/executions/${cappedRun.body.executionId}`,
+    );
+    assert.equal(cappedDetail.body.errorSummary.code, 'FLOW_LOOP_LIMIT_EXCEEDED');
   });
 });

@@ -28,7 +28,7 @@ import { toast } from '@/app/shared/lib/toast';
 import type { FlowVersionDiffDto, FlowVersionDto } from '@/app/shared/types/apicenter';
 import { FlowCanvas } from '../components/canvas/FlowCanvas';
 import { FlowVersionDiffView, type VersionEntry } from '../components/FlowVersionDiffView';
-import { useFlowWorkspaceContext } from '../components/layout/FlowWorkspaceLayout';
+import { useFlowWorkspaceContext } from '../components/workspace/FlowWorkspaceLayout';
 
 export function FlowVersionsPage() {
   const { id } = useParams<{ id: string }>();

@@ -603,7 +603,7 @@ export function FlowCanvas({
       );
     }
 
-    if (node.type === 'foreach') {
+    if (node.type === 'foreach' || node.type === 'while') {
       const iterList = projectedStates ? extractLoopIterationCounts(replayNodes, nodePath) : [];
       const curIter = activeIterations[nodePath] ?? activeIterations[node.name] ?? 0;
       return (

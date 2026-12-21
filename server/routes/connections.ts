@@ -96,7 +96,34 @@ const REDIS_ACTIONS: ConnectorActionSummary[] = [
     description: '刷新或设置 Key 的过期时间',
     sourceKind: 'static',
   },
+  {
+    actionCode: 'cache_set_nx',
+    displayName: '原子加锁 (cache_set_nx)',
+    description: '仅当 Key 不存在时原子写入并设置 TTL',
+    sourceKind: 'static',
+  },
+  {
+    actionCode: 'cache_unlock',
+    displayName: '原子解锁 (cache_unlock)',
+    description: '校验锁令牌匹配后原子删除 Key',
+    sourceKind: 'static',
+  },
+  {
+    actionCode: 'cache_decr',
+    displayName: '原子自减 (cache_decr)',
+    description: '对整数缓存 Key 执行原子递减',
+    sourceKind: 'static',
+  },
 ];
+
+const CONNECTION_PROVIDER_META: Record<
+  'http' | 'mysql' | 'redis',
+  { kind: 'http' | 'database' | 'redis'; defaultGroupName: string }
+> = {
+  http: { kind: 'http', defaultGroupName: '外部系统' },
+  mysql: { kind: 'database', defaultGroupName: '核心业务' },
+  redis: { kind: 'redis', defaultGroupName: '基础设施' },
+};
 
 const DATABASE_ACTION_CODES = new Set(DATABASE_ACTIONS.map((action) => action.actionCode));
 
@@ -642,6 +669,15 @@ function buildDatabaseActionDescriptor(action: ConnectorActionSummary): Connecto
   }
 
   const isInsert = action.actionCode === 'db_insert';
+  const outputSchema: DataSchemaNode = isInsert
+    ? {
+        type: 'object',
+        properties: {
+          affectedRows: { type: 'number' },
+          lastInsertId: { type: 'number', description: '自增主键值（无自增主键或批量多行时可能为 null）' },
+        },
+      }
+    : writeOutputSchema;
   return {
     actionCode: action.actionCode,
     displayName: action.displayName,
@@ -684,7 +720,7 @@ function buildDatabaseActionDescriptor(action: ConnectorActionSummary): Connecto
         },
       ],
     },
-    outputSchema: writeOutputSchema,
+    outputSchema,
     isIdempotent: false,
   };
 }
@@ -832,8 +868,15 @@ function buildRedisActionDescriptor(action: ConnectorActionSummary): ConnectorAc
   if (action.actionCode === 'cache_set') {
     fields.push({ bindPath: 'inputs.value', label: '缓存值', controlType: 'textarea', required: true });
     fields.push({ bindPath: 'settings.ttlSeconds', label: '过期时间 (秒)', controlType: 'number' });
+  } else if (action.actionCode === 'cache_set_nx') {
+    fields.push({ bindPath: 'inputs.value', label: '锁值 / 令牌', controlType: 'text', required: true });
+    fields.push({ bindPath: 'settings.ttlSeconds', label: '过期时间 (秒)', controlType: 'number', required: true });
+  } else if (action.actionCode === 'cache_unlock') {
+    fields.push({ bindPath: 'inputs.token', label: '锁令牌', controlType: 'text', required: true });
   } else if (action.actionCode === 'cache_incr') {
     fields.push({ bindPath: 'settings.incrementBy', label: '增量步长', controlType: 'number', defaultValue: 1 });
+  } else if (action.actionCode === 'cache_decr') {
+    fields.push({ bindPath: 'settings.decrementBy', label: '递减步长', controlType: 'number', defaultValue: 1 });
   } else if (action.actionCode === 'cache_expire') {
     fields.push({ bindPath: 'settings.ttlSeconds', label: '过期时间 (秒)', controlType: 'number', required: true });
   }
@@ -1029,10 +1072,6 @@ function analyzeSql(sql: string): ConnectorActionAnalysisResult {
 export function createConnectionsRouter(store: ApiCenterStore): Router {
   const router = Router();
 
-  router.get('/connection-types', (_req, res) => {
-    res.json(store.connectionTypes);
-  });
-
   router.get('/connectors/descriptors', (_req, res) => {
     res.json(CONNECTOR_DESCRIPTORS);
   });
@@ -1069,8 +1108,10 @@ export function createConnectionsRouter(store: ApiCenterStore): Router {
   router.post('/connections', (req, res) => {
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    const providerType = String(req.body?.providerType ?? '');
-    const matchedType = store.connectionTypes.find((t) => t.providerType === providerType);
+    const providerType = String(req.body?.providerType ?? '') as 'http' | 'mysql' | 'redis';
+    const matchedType = Object.hasOwn(CONNECTION_PROVIDER_META, providerType)
+      ? CONNECTION_PROVIDER_META[providerType]
+      : undefined;
     if (!code || !name || !matchedType) {
       sendApiError(res, 400, 'CONNECTION_INVALID_INPUT', '连接编码、名称与连接器类型不能为空');
       return;
@@ -1079,7 +1120,7 @@ export function createConnectionsRouter(store: ApiCenterStore): Router {
       sendApiError(res, 409, 'CONNECTION_CODE_DUPLICATE', `连接编码 "${code}" 已存在`);
       return;
     }
-    const kind = matchedType.kind as 'http' | 'database' | 'redis';
+    const kind = matchedType.kind;
     const config = (req.body?.config && typeof req.body.config === 'object' ? req.body.config : {}) as Record<
       string,
       unknown
@@ -1093,8 +1134,8 @@ export function createConnectionsRouter(store: ApiCenterStore): Router {
         connectionId,
         code,
         name,
-        kind: kind as 'http' | 'database' | 'redis',
-        providerType: providerType as 'http' | 'mysql' | 'sqlserver' | 'postgresql' | 'redis',
+        kind,
+        providerType,
         groupName:
           typeof req.body?.groupName === 'string' && req.body.groupName
             ? req.body.groupName
@@ -1431,30 +1472,6 @@ export function createConnectionsRouter(store: ApiCenterStore): Router {
       beforeSnapshot: removed,
     });
     res.status(204).end();
-  });
-
-  router.post('/connections/:connectionId/actions/:actionId/test', (req, res) => {
-    const conn = store.connections.find((c) => c.meta.connectionId === req.params.connectionId);
-    if (!conn) {
-      sendApiError(res, 404, 'CONNECTION_NOT_FOUND', '连接不存在');
-      return;
-    }
-    const action = conn.actions.find((a) => a.actionId === req.params.actionId);
-    if (!action) {
-      sendApiError(res, 404, 'ACTION_NOT_FOUND', '动作不存在');
-      return;
-    }
-    res.json({
-      succeeded: true,
-      connectionCode: conn.meta.code,
-      actionCode: action.actionCode,
-      durationMs: 18,
-      inputsEcho: req.body?.inputs ?? {},
-      output:
-        action.actionKind === 'http_api'
-          ? { statusCode: 200, ok: true, data: { message: 'Action dry-run succeeded' } }
-          : { rows: [{ sample_id: 1, status: 'OK' }], rowCount: 1 },
-    });
   });
 
   return router;

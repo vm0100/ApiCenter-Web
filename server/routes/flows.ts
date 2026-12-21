@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import type {
   FlowDefinition,
-  FlowExportDocument,
   FlowGroupDto,
 } from '../../src/app/shared/types/apicenter.ts';
+import { collectFlowGroupSubtreeIds } from '../../src/app/shared/lib/flowUtils.ts';
 import {
   appendAudit,
   buildApiResponseConfig,
@@ -154,7 +154,7 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
     }
     const groupId = newId('grp');
     const sortOrder = typeof req.body?.sortOrder === 'number' && Number.isFinite(req.body.sortOrder)
-      ? req.body.sortOrder
+      ? Math.trunc(req.body.sortOrder)
       : store.groups.length + 1;
     const group: FlowGroupDto = {
       id: groupId,
@@ -170,6 +170,86 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
     res.status(201).json(group);
   });
 
+  router.put('/flow-groups/:groupId', (req, res) => {
+    const group = store.groups.find((g) => g.groupId === req.params.groupId);
+    if (!group) {
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', `分组 '${req.params.groupId}' 不存在。`);
+      return;
+    }
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name) {
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '分组名称不能为空。');
+      return;
+    }
+    if (name.length > 100) {
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '分组名称长度不能超过 100 个字符。');
+      return;
+    }
+    const nextParentId =
+      typeof req.body?.parentId === 'string' && req.body.parentId.trim()
+        ? req.body.parentId.trim()
+        : null;
+    if (nextParentId !== null) {
+      if (nextParentId === group.groupId) {
+        sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '分组不能将自身设置为父分组。');
+        return;
+      }
+      const lookup = new Map(store.groups.map((g) => [g.groupId, g]));
+      if (!lookup.has(nextParentId)) {
+        sendApiError(res, 404, 'COMMON_NOT_FOUND', `目标父分组 '${nextParentId}' 不存在。`);
+        return;
+      }
+      let current: string | null = nextParentId;
+      const visited = new Set<string>([group.groupId]);
+      while (current) {
+        if (visited.has(current)) {
+          sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '分组层级不允许形成循环引用。');
+          return;
+        }
+        visited.add(current);
+        current = lookup.get(current)?.parentId ?? null;
+      }
+    }
+    group.name = name;
+    group.parentId = nextParentId;
+    if (typeof req.body?.sortOrder === 'number' && Number.isFinite(req.body.sortOrder)) {
+      group.sortOrder = Math.trunc(req.body.sortOrder);
+    }
+    const flowCount = store.flows.filter((f) => f.groupId === group.groupId).length;
+    res.json({
+      id: group.id ?? group.groupId,
+      groupId: group.groupId,
+      parentId: group.parentId,
+      name: group.name,
+      sortOrder: group.sortOrder,
+      flowCount,
+      createdAt: group.createdAt ?? new Date().toISOString(),
+      children: [],
+    });
+  });
+
+  router.delete('/flow-groups/:groupId', (req, res) => {
+    const idx = store.groups.findIndex((g) => g.groupId === req.params.groupId);
+    if (idx < 0) {
+      sendApiError(res, 404, 'COMMON_NOT_FOUND', `分组 '${req.params.groupId}' 不存在。`);
+      return;
+    }
+    const group = store.groups[idx];
+    const hasChildren = store.groups.some((g) => g.parentId === group.groupId);
+    const hasFlows = store.flows.some((f) => f.groupId === group.groupId);
+    if (hasChildren || hasFlows) {
+      sendApiError(
+        res,
+        409,
+        'FLOW_GROUP_NOT_EMPTY',
+        `分组 '${group.name}' 下仍存在子分组或活跃编排，无法删除。`,
+      );
+      return;
+    }
+    store.groups.splice(idx, 1);
+    res.status(204).end();
+  });
+
   router.get('/openapi.json', (_req, res) => {
     res.json(buildOpenApiDocument(store));
   });
@@ -180,7 +260,10 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
     const keyword = typeof req.query.keyword === 'string' ? req.query.keyword.trim().toLowerCase() : '';
 
     let list = store.flows.map(toFlowSummary);
-    if (groupId) list = list.filter((f) => f.groupId === groupId);
+    if (groupId) {
+      const subtreeIds = new Set(collectFlowGroupSubtreeIds(buildFlowGroupTree(store), groupId));
+      list = list.filter((f) => subtreeIds.has(f.groupId));
+    }
     if (triggerType === 'api' || triggerType === 'cron') {
       list = list.filter((f) => f.triggerType === triggerType);
     }
@@ -311,65 +394,6 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
     });
     setFlowETag(res, record.rowVersion);
     res.status(201).json(toFlowDetail(record));
-  });
-
-  router.post('/flows/import-json', (req, res) => {
-    const dsl = req.body?.dsl as FlowDefinition | undefined;
-    if (!dsl || typeof dsl !== 'object' || !dsl.trigger) {
-      sendApiError(res, 400, 'FLOW_IMPORT_INVALID', '无效的 FlowDefinition JSON');
-      return;
-    }
-    const code = (typeof req.body?.code === 'string' && req.body.code.trim()) || dsl.flowCode || newId('imported');
-    const name = (typeof req.body?.name === 'string' && req.body.name.trim()) || dsl.name || code;
-    const groupId =
-      typeof req.body?.groupId === 'string' && req.body.groupId
-        ? req.body.groupId
-        : store.groups[0]?.groupId ?? 'grp_core';
-
-    if (store.flows.some((f) => f.code === code)) {
-      sendApiError(res, 409, 'FLOW_CODE_DUPLICATE', `编排编码 "${code}" 已存在`);
-      return;
-    }
-
-    const normalizedDsl: FlowDefinition = {
-      ...structuredClone(dsl),
-      schemaVersion: '2.0',
-      flowCode: code,
-      name,
-      triggerType: dsl.trigger.type === 'cron_trigger' ? 'cron' : 'api',
-    };
-    const now = new Date().toISOString();
-    const record = {
-      flowId: newId('flow'),
-      groupId,
-      code,
-      name,
-      triggerType: normalizedDsl.triggerType,
-      tags: Array.isArray(normalizedDsl.tags) ? normalizedDsl.tags : [],
-      description: normalizedDsl.description || null,
-      layoutMode: 'vertical' as const,
-      latestVersion: 0,
-      publishedVersion: null,
-      isPublished: false,
-      hasDraftVersion: true,
-      cronEnabled: normalizedDsl.triggerType === 'cron',
-      rowVersion: 1,
-      updatedAt: now,
-      publishedAt: null,
-      draftDsl: normalizedDsl,
-      versions: [],
-      lastCronFireTime: null,
-      lastCronStatus: null,
-    };
-    store.flows.unshift(record);
-    appendAudit(store, {
-      entityType: 'flow',
-      entityId: record.flowId,
-      entityCode: record.code,
-      action: 'import',
-      detail: { name: record.name },
-    });
-    res.status(201).json({ flow: toFlowDetail(record) });
   });
 
   router.get('/flows/:id', (req, res) => {
@@ -738,27 +762,6 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
       traceId: exec.traceId,
       status: exec.status,
     });
-  });
-
-  router.get('/flows/:id/export-json', (req, res) => {
-    const flow = store.flows.find((f) => f.flowId === req.params.id);
-    if (!flow) {
-      sendApiError(res, 404, 'COMMON_NOT_FOUND', '编排不存在');
-      return;
-    }
-    const doc: FlowExportDocument = {
-      schemaVersion: '2.0',
-      exportedAtUtc: new Date().toISOString(),
-      flowCode: flow.code,
-      name: flow.name,
-      triggerType: flow.triggerType,
-      description: flow.description,
-      tags: [...flow.tags],
-      layoutMode: flow.layoutMode,
-      version: flow.publishedVersion,
-      dsl: structuredClone(flow.draftDsl),
-    };
-    res.json(doc);
   });
 
   router.get('/flows/:id/versions', (req, res) => {

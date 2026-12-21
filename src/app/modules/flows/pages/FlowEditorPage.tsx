@@ -1,39 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useParams } from 'react-router';
-import {
-  Bug,
-  Clock,
-  Crosshair,
-  Globe,
-  Loader2,
-  Maximize,
-  Pencil,
-  Redo2,
-  Rocket,
-  Save,
-  Undo2,
-  X,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import {
   createFlow,
   createFlowDraft,
   debugFlow,
   getFlowTemplate,
-  listNodeDescriptors,
   publishFlow,
   updateFlowDraft,
   validateFlowDraft,
 } from '../api';
-import { listConnections } from '@/app/modules/connections/api';
-import { listJsPackages, listScriptModules } from '@/app/modules/scripts/api';
-import { listVariables } from '@/app/modules/variables/api';
-import { Button } from '@/app/shared/components/ui/button';
-import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
-import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
-import { Separator } from '@/app/shared/components/ui/separator';
 import { toast } from '@/app/shared/lib/toast';
 import {
   isFilledParamMappingSpec,
@@ -57,23 +34,20 @@ import type {
   FlowDetailDto,
   FlowNode,
   FlowNodeType,
-  GlobalVariableDto,
-  JsPackageDto,
-  NodeDescriptorDto,
-  ScriptModuleDto,
 } from '@/app/shared/types/apicenter';
 import type { FlowDebugPayload } from '@/app/shared/lib/debugParams';
 import { FlowCanvas } from '../components/canvas/FlowCanvas';
-import { NodePalettePanel } from '../components/canvas/NodePalettePanel';
-import { FlowDebugDialog } from '../components/dialogs/FlowDebugDialog';
-import { NodeConfigDrawer } from '../components/drawers/NodeConfigDrawer';
-import { FlowWorkspaceHeader } from '../components/header/FlowWorkspaceHeader';
-import { useFlowWorkspaceContext } from '../components/layout/FlowWorkspaceLayout';
+import { FlowDebugDialog } from '../components/editor/FlowDebugDialog';
+import { FlowCanvasZoomBar, type FlatFlowNode } from '../components/editor/FlowCanvasZoomBar';
+import { FlowEditorRightPanel } from '../components/editor/FlowEditorRightPanel';
+import { FlowEditorToolbarActions } from '../components/editor/FlowEditorToolbarActions';
+import { RunSettingsDialog } from '../components/editor/RunSettingsDialog';
+import { FlowWorkspaceHeader } from '../components/workspace/FlowWorkspaceHeader';
+import { useFlowWorkspaceContext } from '../components/workspace/FlowWorkspaceLayout';
+import { useFlowEditorResources, type RightPanelMode } from '../hooks/useFlowEditorResources';
 
-type RightPanelMode = 'palette' | 'config' | null;
-
-function flattenFlowNodes(dsl: FlowDetailDto['draftDsl']): Array<{ id: string; name: string; type: FlowNodeType }> {
-  const out: Array<{ id: string; name: string; type: FlowNodeType }> = [
+function flattenFlowNodes(dsl: FlowDetailDto['draftDsl']): FlatFlowNode[] {
+  const out: FlatFlowNode[] = [
     { id: dsl.trigger.name, name: dsl.trigger.name, type: dsl.trigger.type },
   ];
   const walk = (nodes: FlowNode[], parentPath: string | null) => {
@@ -90,8 +64,6 @@ function flattenFlowNodes(dsl: FlowDetailDto['draftDsl']): Array<{ id: string; n
   return out;
 }
 
-const DRAWER_WIDTH_STORAGE_KEY = 'apicenter_flow_drawer_width';
-
 export function FlowEditorPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -101,34 +73,14 @@ export function FlowEditorPage() {
 
   const store = useFlowEditorStore();
   const [rightMode, setRightMode] = useState<RightPanelMode>(null);
-  const {
-    width: drawerWidth,
-    dragging: drawerDragging,
-    handleResizeStart: startResizeDrawer,
-    stepWidth: stepDrawerWidth,
-  } = useResizablePanelWidth({
-    initialWidth: 500,
-    minWidth: 380,
-    maxWidth: 1080,
-    viewportMargin: 240,
-    storageKey: DRAWER_WIDTH_STORAGE_KEY,
-  });
   const [activeInsertTarget, setActiveInsertTarget] = useState<DropTarget | null>(null);
   const [locatorOpen, setLocatorOpen] = useState(false);
   const [activatingEdit, setActivatingEdit] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [debugging, setDebugging] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [loadingTemplate, setLoadingTemplate] = useState(isNewMode);
 
-  const [nodeDescriptors, setNodeDescriptors] = useState<NodeDescriptorDto[]>([]);
-  const [loadingDescriptors, setLoadingDescriptors] = useState(false);
-  const [globalVars, setGlobalVars] = useState<GlobalVariableDto[]>([]);
-  const [connections, setConnections] = useState<ConnectionDto[]>([]);
-  const [scriptModules, setScriptModules] = useState<ScriptModuleDto[]>([]);
-  const [jsPackages, setJsPackages] = useState<JsPackageDto[]>([]);
-
-  const descriptorsRequestedRef = useRef(false);
-  const configAssetsRequestedRef = useRef(false);
   const lastValidatedDslRef = useRef<FlowDetailDto['draftDsl'] | null>(null);
   const validationSeqRef = useRef(0);
   const blurValidateTimerRef = useRef<number | null>(null);
@@ -138,6 +90,20 @@ export function FlowEditorPage() {
   const canvasReady = isNewMode
     ? Boolean(store.dsl && store.flowId === '' && !loadingTemplate)
     : Boolean(store.dsl && store.flowId === id && !workspace?.loadingFlow);
+
+  const {
+    nodeDescriptors,
+    loadingDescriptors,
+    globalVars,
+    connections,
+    scriptModules,
+    jsPackages,
+    groupTree,
+  } = useFlowEditorResources({
+    rightMode,
+    pendingTrigger,
+    settingsOpen,
+  });
 
   useEffect(() => {
     setActiveInsertTarget(null);
@@ -186,61 +152,6 @@ export function FlowEditorPage() {
       editorStore.selectNode(null);
     }
   }, [id, isNewMode, workspace?.flow]);
-
-  useEffect(() => {
-    if (rightMode !== 'palette' && rightMode !== 'config') return;
-    if (descriptorsRequestedRef.current) return;
-    descriptorsRequestedRef.current = true;
-    setLoadingDescriptors(true);
-    listNodeDescriptors()
-      .then((descriptors) => {
-        setNodeDescriptors(descriptors);
-      })
-      .catch((e) => {
-        descriptorsRequestedRef.current = false;
-        toast.error(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        setLoadingDescriptors(false);
-      });
-  }, [rightMode]);
-
-  useEffect(() => {
-    if (rightMode !== 'config' || pendingTrigger) return;
-    if (configAssetsRequestedRef.current) return;
-    configAssetsRequestedRef.current = true;
-    Promise.all([
-      listVariables({ pageSize: 100 }),
-      listConnections({ pageSize: 100 }),
-      listScriptModules({ pageSize: 100 }),
-      listJsPackages(),
-    ])
-      .then(([vRes, cRes, mRes, pkgList]) => {
-        setGlobalVars(vRes.items);
-        setConnections(cRes.items);
-        setScriptModules(mRes.items);
-        setJsPackages(pkgList);
-      })
-      .catch((e) => {
-        configAssetsRequestedRef.current = false;
-        toast.error(e instanceof Error ? e.message : String(e));
-      });
-  }, [rightMode, pendingTrigger]);
-
-  useEffect(() => {
-    if (rightMode !== 'palette') return;
-    let active = true;
-    listConnections({ pageSize: 100 })
-      .then((res) => {
-        if (active) setConnections(res.items);
-      })
-      .catch((e) => {
-        if (active) toast.error(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      active = false;
-    };
-  }, [rightMode]);
 
   useEffect(() => {
     if (!workspace) return;
@@ -532,6 +443,7 @@ export function FlowEditorPage() {
         {
           draftDsl: draftDslToSave,
           name: cleanName,
+          groupId: store.groupId || undefined,
           description: store.dsl.description,
           tags: store.dsl.tags,
           layoutMode: 'vertical',
@@ -777,63 +689,22 @@ export function FlowEditorPage() {
 
   const rightActions =
     canvasReady && store.dsl ? (
-      !isEditing ? (
-        <>
-          {!pendingTrigger && (
-            <Button type="button" variant="outline" size="sm" onClick={handleOpenDebug}>
-              <Bug className="h-3.5 w-3.5" />
-              调试
-            </Button>
-          )}
-          <Button type="button" size="sm" disabled={activatingEdit} onClick={handleStartEdit}>
-            <Pencil className="h-3.5 w-3.5" />
-            {activatingEdit ? '准备中...' : '编辑'}
-          </Button>
-        </>
-      ) : (
-        <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => store.undo()}
-            disabled={store.past.length === 0}
-            title="撤销 (Cmd/Ctrl+Z)"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => store.redo()}
-            disabled={store.future.length === 0}
-            title="重做 (Cmd/Ctrl+Shift+Z)"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </Button>
-          <Separator orientation="vertical" className="mx-0.5 h-4" />
-          {!pendingTrigger && (
-            <Button type="button" variant="outline" size="sm" onClick={handleOpenDebug}>
-              <Bug className="h-3.5 w-3.5" />
-              调试
-            </Button>
-          )}
-          <Button type="button" variant="outline" size="sm" onClick={handleSave} disabled={store.saving}>
-            <Save className="h-3.5 w-3.5" />
-            {store.saving ? '保存中' : '保存'}
-          </Button>
-          <Button type="button" size="sm" onClick={handlePublish}>
-            <Rocket className="h-3.5 w-3.5" />
-            发布
-          </Button>
-        </>
-      )
+      <FlowEditorToolbarActions
+        isEditing={isEditing}
+        pendingTrigger={pendingTrigger}
+        activatingEdit={activatingEdit}
+        saving={store.saving}
+        canUndo={store.past.length > 0}
+        canRedo={store.future.length > 0}
+        onUndo={() => store.undo()}
+        onRedo={() => store.redo()}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenDebug={handleOpenDebug}
+        onSave={() => void handleSave()}
+        onPublish={() => void handlePublish()}
+        onStartEdit={() => void handleStartEdit()}
+      />
     ) : null;
-
-  const triggerDescriptors = nodeDescriptors.filter(
-    (d) => d.type === 'api_trigger' || d.type === 'cron_trigger',
-  );
 
   const editorBody = (
     <>
@@ -878,244 +749,58 @@ export function FlowEditorPage() {
                 onZoomChange={(z) => store.setZoom(z)}
               />
 
-              <div className="pointer-events-auto absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-border bg-card/95 px-1.5 py-1 text-xs shadow-sm backdrop-blur">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => store.setZoom(store.zoom - 0.15)}
-                  title="缩小"
-                >
-                  <ZoomOut className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => store.setZoom(1)}
-                  className="w-11 font-mono text-[11px] tabular-nums"
-                  title="重置 100%"
-                >
-                  {Math.round(store.zoom * 100)}%
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => store.setZoom(store.zoom + 0.15)}
-                  title="放大"
-                >
-                  <ZoomIn className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => store.setZoom(1)}
-                  title="适配 100%"
-                >
-                  <Maximize className="h-3.5 w-3.5" />
-                </Button>
-
-                {!pendingTrigger && (
-                  <>
-                    <Separator orientation="vertical" className="mx-1 h-4" />
-                    <div className="relative">
-                      <Button
-                        type="button"
-                        variant={locatorOpen ? 'secondary' : 'ghost'}
-                        size="xs"
-                        onClick={() => setLocatorOpen((o) => !o)}
-                        className={locatorOpen ? 'bg-primary/10 text-primary' : ''}
-                      >
-                        <Crosshair className="h-3.5 w-3.5" />
-                        定位 ({flatNodes.length})
-                      </Button>
-                      {locatorOpen && (
-                        <div className="absolute right-0 bottom-full mb-2 w-60 rounded-lg border border-border bg-popover p-1.5 shadow-lg">
-                          <ScrollArea className="max-h-56">
-                            <div className="space-y-0.5">
-                              {flatNodes.map((n) => (
-                                <button
-                                  key={n.id}
-                                  type="button"
-                                  onClick={() => jumpToNode(n.id)}
-                                  className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-primary/5 ${
-                                    store.selectedNodeId === n.id
-                                      ? 'bg-primary/10 font-semibold text-primary'
-                                      : 'text-foreground'
-                                  }`}
-                                >
-                                  <span className="truncate">{n.name}</span>
-                                  <span className="ml-2 shrink-0 font-mono text-[10px] text-muted-foreground">
-                                    {n.id}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </ScrollArea>
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
+              <FlowCanvasZoomBar
+                zoom={store.zoom}
+                pendingTrigger={pendingTrigger}
+                selectedNodeId={store.selectedNodeId}
+                flatNodes={flatNodes}
+                locatorOpen={locatorOpen}
+                onZoomChange={(z) => store.setZoom(z)}
+                onToggleLocator={() => setLocatorOpen((o) => !o)}
+                onJumpToNode={jumpToNode}
+              />
             </>
           )}
         </div>
 
-        {canvasReady && store.dsl && isEditing && !pendingTrigger && rightMode === 'palette' && (
-          <aside
-            style={{ width: `${drawerWidth}px`, minWidth: '380px' }}
-            className="relative flex h-full shrink-0 flex-col border-l border-border bg-card"
-          >
-            <LeftResizeHandle
-              onResizeStart={startResizeDrawer}
-              onStep={stepDrawerWidth}
-              dragging={drawerDragging}
-              currentWidth={drawerWidth}
-              minWidth={380}
-              maxWidth={1080}
-            />
-            <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-muted/40 px-3.5">
-              <span className="text-xs font-semibold text-foreground">选择节点</span>
-              <Button type="button" variant="ghost" size="icon-xs" onClick={handleCloseRightPanel} title="关闭">
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-            {loadingDescriptors && nodeDescriptors.length === 0 ? (
-              <div className="flex flex-1 items-center justify-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>正在加载节点目录...</span>
-              </div>
-            ) : (
-              <NodePalettePanel
-                dsl={store.dsl}
-                descriptors={nodeDescriptors}
-                connections={connections}
-                activeInsertTarget={activeInsertTarget}
-                onPickNode={handlePickPaletteNode}
-                onPickConnection={handlePickPaletteConnection}
-                onSetDraggingSource={(src) => store.setDraggingSource(src)}
-              />
-            )}
-          </aside>
-        )}
-
-        {canvasReady && store.dsl && pendingTrigger && rightMode === 'config' && (
-          <aside
-            style={{ width: `${drawerWidth}px`, minWidth: '380px' }}
-            className="relative flex h-full shrink-0 flex-col border-l border-border bg-card"
-          >
-            <LeftResizeHandle
-              onResizeStart={startResizeDrawer}
-              onStep={stepDrawerWidth}
-              dragging={drawerDragging}
-              currentWidth={drawerWidth}
-              minWidth={380}
-              maxWidth={1080}
-            />
-            <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
-              <span className="text-sm font-semibold text-foreground">选择触发方式</span>
-              <Button type="button" variant="ghost" size="icon-xs" onClick={handleCloseRightPanel} title="关闭">
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-            <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
-              {loadingDescriptors && triggerDescriptors.length === 0 ? (
-                <div className="flex items-center justify-center gap-1.5 py-12 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>正在加载触发方式...</span>
-                </div>
-              ) : (
-                triggerDescriptors.map((desc) => {
-                  const isApi = desc.type === 'api_trigger';
-                  return (
-                    <button
-                      key={desc.type}
-                      type="button"
-                      onClick={() => void handleSelectTriggerType(isApi ? 'api' : 'cron')}
-                      className={
-                        isApi
-                          ? 'group flex w-full items-start gap-3.5 rounded-lg border border-border bg-card p-4 text-left transition-all hover:border-primary hover:bg-primary/5'
-                          : 'group flex w-full items-start gap-3.5 rounded-lg border border-border bg-card p-4 text-left transition-all hover:border-amber-500 hover:bg-amber-50/40'
-                      }
-                    >
-                      <div
-                        className={
-                          isApi
-                            ? 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground'
-                            : 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-600 text-white'
-                        }
-                      >
-                        {isApi ? <Globe className="h-5 w-5" /> : <Clock className="h-5 w-5" />}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={
-                            isApi
-                              ? 'text-[13px] font-semibold text-foreground group-hover:text-primary'
-                              : 'text-[13px] font-semibold text-foreground group-hover:text-amber-700'
-                          }
-                        >
-                          {desc.label}
-                        </div>
-                        <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
-                          {desc.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </aside>
-        )}
-
-        {canvasReady && store.dsl && !pendingTrigger && rightMode === 'config' && selectedNode && (
-          <aside
-            style={{ width: `${drawerWidth}px`, minWidth: '380px' }}
-            className="relative flex h-full shrink-0 flex-col border-l border-border bg-card"
-          >
-            <LeftResizeHandle
-              onResizeStart={startResizeDrawer}
-              onStep={stepDrawerWidth}
-              dragging={drawerDragging}
-              currentWidth={drawerWidth}
-              minWidth={380}
-              maxWidth={1080}
-            />
-            <NodeConfigDrawer
-              dsl={store.dsl}
-              node={selectedNode}
-              nodePath={store.selectedNodeId}
-              diagnostics={
-                isEditing && !pendingTrigger && store.selectedNodeId !== null
-                  ? (store.diagnosticsByNode[store.selectedNodeId] ?? [])
-                  : []
-              }
-              nodeDescriptors={nodeDescriptors}
-              globalVariables={globalVars}
-              connections={connections}
-              scriptModules={scriptModules}
-              jsPackages={jsPackages}
-              onUpdateNode={(nodeId, updater) => store.updateNode(nodeId, updater)}
-              onDeleteTrigger={() => {
-                store.clearTrigger();
-                setActiveInsertTarget(null);
-                setRightMode('config');
-              }}
-              onDeleteNode={(nodeId) => {
-                store.deleteNode(nodeId);
-                setRightMode(null);
-              }}
-              autoFocusName={isNewMode && !store.dsl.trigger.name.trim()}
-              onFieldBlur={scheduleBlurValidation}
-              onClose={handleCloseRightPanel}
-              readOnly={!isEditing}
-            />
-          </aside>
-        )}
+        <FlowEditorRightPanel
+          canvasReady={canvasReady}
+          dsl={store.dsl}
+          isEditing={isEditing}
+          pendingTrigger={pendingTrigger}
+          rightMode={rightMode}
+          selectedNode={selectedNode}
+          selectedNodeId={store.selectedNodeId}
+          diagnostics={
+            isEditing && !pendingTrigger && store.selectedNodeId !== null
+              ? (store.diagnosticsByNode[store.selectedNodeId] ?? [])
+              : []
+          }
+          nodeDescriptors={nodeDescriptors}
+          loadingDescriptors={loadingDescriptors}
+          globalVariables={globalVars}
+          connections={connections}
+          scriptModules={scriptModules}
+          jsPackages={jsPackages}
+          activeInsertTarget={activeInsertTarget}
+          autoFocusName={Boolean(isNewMode && store.dsl && !store.dsl.trigger.name.trim())}
+          onPickNode={handlePickPaletteNode}
+          onPickConnection={handlePickPaletteConnection}
+          onSetDraggingSource={(src) => store.setDraggingSource(src)}
+          onSelectTriggerType={(triggerType) => void handleSelectTriggerType(triggerType)}
+          onUpdateNode={(nodeId, updater) => store.updateNode(nodeId, updater)}
+          onDeleteTrigger={() => {
+            store.clearTrigger();
+            setActiveInsertTarget(null);
+            setRightMode('config');
+          }}
+          onDeleteNode={(nodeId) => {
+            store.deleteNode(nodeId);
+            setRightMode(null);
+          }}
+          onFieldBlur={scheduleBlurValidation}
+          onClose={handleCloseRightPanel}
+        />
       </div>
 
       {canvasReady && store.dsl && (
@@ -1126,6 +811,25 @@ export function FlowEditorPage() {
           mode="debug"
           running={debugging}
           onConfirm={handleConfirmDebug}
+        />
+      )}
+      {canvasReady && store.dsl && settingsOpen && (
+        <RunSettingsDialog
+          settings={store.dsl.settings}
+          triggerType={store.dsl.triggerType}
+          groupId={store.groupId}
+          groupTree={groupTree}
+          onOpenChange={setSettingsOpen}
+          onApply={(next) => {
+            store.updateSettings((settings) => {
+              settings.traceMode = next.traceMode;
+              settings.timeoutMs = next.timeoutMs;
+              settings.slowThresholdMs = next.slowThresholdMs;
+              settings.traceSampleRate = next.traceSampleRate;
+            });
+            store.setGroupId(next.groupId);
+            setSettingsOpen(false);
+          }}
         />
       )}
     </>

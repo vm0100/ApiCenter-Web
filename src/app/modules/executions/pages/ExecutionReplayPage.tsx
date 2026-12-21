@@ -9,7 +9,7 @@ import {
 } from '@/app/modules/executions/components/ExecutionReplayPanels';
 import { debugFlow } from '@/app/modules/flows/api';
 import { FlowCanvas } from '@/app/modules/flows/components/canvas/FlowCanvas';
-import { FlowDebugDialog } from '@/app/modules/flows/components/dialogs/FlowDebugDialog';
+import { FlowDebugDialog } from '@/app/modules/flows/components/editor/FlowDebugDialog';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Separator } from '@/app/shared/components/ui/separator';

@@ -4,8 +4,6 @@ import {
   Activity,
   Clock,
   Copy,
-  Folder,
-  FolderPlus,
   Globe,
   History,
   MoreHorizontal,
@@ -16,22 +14,15 @@ import {
 } from 'lucide-react';
 import {
   cloneFlow,
-  createFlowGroup,
   deleteFlow,
   listFlowGroups,
   listFlows,
   withdrawFlow,
 } from '../api';
+import { FlowGroupTree } from '../components/FlowGroupTree';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/app/shared/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/app/shared/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,10 +31,9 @@ import {
   DropdownMenuTrigger,
 } from '@/app/shared/components/ui/dropdown-menu';
 import { Input } from '@/app/shared/components/ui/input';
-import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { SelectField } from '@/app/shared/components/ui/select-field';
 import { Separator } from '@/app/shared/components/ui/separator';
-import { flattenFlowGroups } from '@/app/shared/lib/flowUtils';
+import { findFlowGroupPath, getSubtreeFlowCount } from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import { cn } from '@/app/shared/lib/utils';
 import type { FlowGroupDto, FlowSummaryDto } from '@/app/shared/types/apicenter';
@@ -75,16 +65,12 @@ function getFlowEntrypoint(flow: FlowSummaryDto): string {
 
 export function FlowListPage() {
   const navigate = useNavigate();
-  const [groups, setGroups] = useState<FlowGroupDto[]>([]);
+  const [groupTree, setGroupTree] = useState<FlowGroupDto[]>([]);
   const [flows, setFlows] = useState<FlowSummaryDto[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [triggerFilter, setTriggerFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
   const [loading, setLoading] = useState(true);
-
-  const [showGroupModal, setShowGroupModal] = useState(false);
-  const [newGroupName, setNewGroupName] = useState('');
-  const [groupNameError, setGroupNameError] = useState<string | null>(null);
 
   const flowQuery = useMemo(
     () => ({
@@ -115,7 +101,7 @@ export function FlowListPage() {
     setLoading(true);
     try {
       const [gList, fRes] = await Promise.all([listFlowGroups(), listFlows(flowQuery)]);
-      setGroups(flattenFlowGroups(gList));
+      setGroupTree(gList);
       setFlows(fRes.items);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -128,7 +114,7 @@ export function FlowListPage() {
     let active = true;
     listFlowGroups()
       .then((gList) => {
-        if (active) setGroups(flattenFlowGroups(gList));
+        if (active) setGroupTree(gList);
       })
       .catch((e) => {
         if (active) toast.error(e instanceof Error ? e.message : String(e));
@@ -154,21 +140,17 @@ export function FlowListPage() {
     navigate('/flows/new', { state: { groupId: selectedGroupId } });
   };
 
-  const handleCreateGroup = async () => {
-    if (!newGroupName.trim()) {
-      setGroupNameError('请输入分组名称');
+  const handleGroupsChanged = async (options?: { deletedGroupId?: string }) => {
+    if (options?.deletedGroupId && options.deletedGroupId === selectedGroupId) {
+      setSelectedGroupId('');
+      try {
+        setGroupTree(await listFlowGroups());
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : String(e));
+      }
       return;
     }
-    setGroupNameError(null);
-    try {
-      await createFlowGroup(newGroupName.trim());
-      setNewGroupName('');
-      setShowGroupModal(false);
-      toast.success('编排分组已创建');
-      reloadAll();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    }
+    await reloadAll();
   };
 
   const handleClone = async (flow: FlowSummaryDto) => {
@@ -210,7 +192,10 @@ export function FlowListPage() {
     }
   };
 
-  const totalCount = groups.reduce((s, g) => s + g.flowCount, 0);
+  const totalCount = useMemo(
+    () => groupTree.reduce((s, g) => s + getSubtreeFlowCount(g), 0),
+    [groupTree],
+  );
 
   const triggerFilterOptions = useMemo(
     () => [
@@ -255,61 +240,13 @@ export function FlowListPage() {
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="flex w-52 shrink-0 flex-col border-r border-border bg-card p-2.5">
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-semibold text-muted-foreground">编排分组</span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setShowGroupModal(true)}
-              title="新建分组"
-              aria-label="新建分组"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => setSelectedGroupId('')}
-            className={cn(
-              'h-8 w-full justify-between px-2.5 font-medium',
-              selectedGroupId === ''
-                ? 'bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-                : 'text-foreground',
-            )}
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Folder className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">全部分组</span>
-            </span>
-            <span className="font-mono text-[11px] opacity-70 tabular-nums">{totalCount}</span>
-          </Button>
-          <ScrollArea className="mt-0.5 min-h-0 flex-1">
-            <div className="space-y-0.5">
-              {groups.map((g) => (
-                <Button
-                  key={g.groupId}
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setSelectedGroupId(g.groupId)}
-                  className={cn(
-                    'h-8 w-full justify-between px-2.5 font-medium',
-                    selectedGroupId === g.groupId
-                      ? 'bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-                      : 'text-foreground',
-                  )}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <Folder className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{g.name}</span>
-                  </span>
-                  <span className="font-mono text-[11px] opacity-70 tabular-nums">{g.flowCount}</span>
-                </Button>
-              ))}
-            </div>
-          </ScrollArea>
+        <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-card p-2.5">
+          <FlowGroupTree
+            groups={groupTree}
+            selectedGroupId={selectedGroupId}
+            onSelectGroup={setSelectedGroupId}
+            onChanged={handleGroupsChanged}
+          />
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
@@ -332,6 +269,7 @@ export function FlowListPage() {
                   const Icon = visual.Icon;
                   const entrypoint = getFlowEntrypoint(f);
                   const hasActiveDraft = f.isPublished && f.hasDraftVersion;
+                  const groupPath = findFlowGroupPath(groupTree, f.groupId);
 
                   return (
                     <Card
@@ -365,6 +303,14 @@ export function FlowListPage() {
                           >
                             {entrypoint}
                           </div>
+                          {groupPath && (
+                            <div
+                              className="mt-1 truncate text-[11px] text-muted-foreground/85"
+                              title={groupPath}
+                            >
+                              {groupPath}
+                            </div>
+                          )}
                         </div>
                       </CardContent>
 
@@ -445,42 +391,6 @@ export function FlowListPage() {
           </div>
         </section>
       </div>
-
-      <Dialog
-        open={showGroupModal}
-        onOpenChange={(open) => {
-          setShowGroupModal(open);
-          if (!open) setGroupNameError(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>新建编排分组</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-1.5 px-5 py-4">
-            <Input
-              autoFocus
-              aria-invalid={Boolean(groupNameError)}
-              value={newGroupName}
-              onChange={(e) => {
-                setNewGroupName(e.target.value);
-                if (groupNameError) setGroupNameError(null);
-              }}
-              onKeyDown={(e) => e.key === 'Enter' && handleCreateGroup()}
-              placeholder="输入分组名称"
-            />
-            {groupNameError && <p className="text-[11px] text-destructive">{groupNameError}</p>}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setShowGroupModal(false)}>
-              取消
-            </Button>
-            <Button type="button" onClick={handleCreateGroup}>
-              确定
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
