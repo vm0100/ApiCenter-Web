@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { listConnections } from '@/app/modules/connections/api';
+import { listConnections, listConnectorDescriptors } from '@/app/modules/connections/api';
 import { listJsPackages, listScriptModules } from '@/app/modules/scripts/api';
 import { listVariables } from '@/app/modules/variables/api';
 import { toast } from '@/app/shared/lib/toast';
 import type {
   ConnectionDto,
+  ConnectorDescriptor,
   FlowGroupDto,
   GlobalVariableDto,
   JsPackageDto,
@@ -26,6 +27,7 @@ export interface FlowEditorResources {
   loadingDescriptors: boolean;
   globalVars: GlobalVariableDto[];
   connections: ConnectionDto[];
+  connectorDescriptors: ConnectorDescriptor[];
   scriptModules: ScriptModuleDto[];
   jsPackages: JsPackageDto[];
   groupTree: FlowGroupDto[];
@@ -40,12 +42,34 @@ export function useFlowEditorResources({
   const [loadingDescriptors, setLoadingDescriptors] = useState(false);
   const [globalVars, setGlobalVars] = useState<GlobalVariableDto[]>([]);
   const [connections, setConnections] = useState<ConnectionDto[]>([]);
+  const [connectorDescriptors, setConnectorDescriptors] = useState<ConnectorDescriptor[]>([]);
   const [scriptModules, setScriptModules] = useState<ScriptModuleDto[]>([]);
   const [jsPackages, setJsPackages] = useState<JsPackageDto[]>([]);
   const [groupTree, setGroupTree] = useState<FlowGroupDto[]>([]);
 
   const descriptorsRequestedRef = useRef(false);
   const configAssetsRequestedRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    listConnectorDescriptors()
+      .then((list) => {
+        if (active) setConnectorDescriptors(list);
+      })
+      .catch(() => {
+        // Fallback to built-in icon visuals when descriptor endpoint is unavailable
+      });
+    listConnections({ pageSize: 100 })
+      .then((res) => {
+        if (active) setConnections(res.items);
+      })
+      .catch((e) => {
+        if (active) toast.error(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (rightMode !== 'palette' && rightMode !== 'config') return;
@@ -122,6 +146,7 @@ export function useFlowEditorResources({
     loadingDescriptors,
     globalVars,
     connections,
+    connectorDescriptors,
     scriptModules,
     jsPackages,
     groupTree,

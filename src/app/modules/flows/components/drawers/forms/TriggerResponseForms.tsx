@@ -190,6 +190,107 @@ export function ApiTriggerForm({
         </div>
 
         <div className="flex items-center gap-3">
+          <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">响应模式</Label>
+          <div className="min-w-0 flex-1">
+            <Tabs
+              value={node.config.responseMode ?? 'standard'}
+              onValueChange={(val) => {
+                if (readOnly) return;
+                mutate((d) => {
+                  if (d.type !== 'api_trigger') return;
+                  d.config.responseMode = val as 'standard' | 'sse';
+                  if (val === 'sse' && !d.config.sse) {
+                    d.config.sse = {
+                      heartbeatIntervalMs: 15000,
+                      maxDurationMs: 300000,
+                      idleTimeoutMs: 60000,
+                      maxEvents: 5000,
+                    };
+                  }
+                  if (val === 'standard') {
+                    delete d.config.sse;
+                  }
+                });
+              }}
+            >
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="standard">标准响应</TabsTrigger>
+                <TabsTrigger value="sse">SSE 流式响应</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+        </div>
+
+        {(node.config.responseMode ?? 'standard') === 'sse' && (
+          <div className="grid grid-cols-2 gap-2.5 rounded-md border border-border/70 bg-muted/30 p-3">
+            <div className="space-y-1">
+              <Label className="text-[11px] text-muted-foreground">心跳间隔 (ms)</Label>
+              <Input
+                type="number"
+                value={node.config.sse?.heartbeatIntervalMs ?? 15000}
+                disabled={readOnly}
+                onChange={(e) =>
+                  mutate((d) => {
+                    if (d.type === 'api_trigger') {
+                      d.config.sse = { ...d.config.sse, heartbeatIntervalMs: Number(e.target.value) };
+                    }
+                  })
+                }
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] text-muted-foreground">最大时长 (ms)</Label>
+              <Input
+                type="number"
+                value={node.config.sse?.maxDurationMs ?? 300000}
+                disabled={readOnly}
+                onChange={(e) =>
+                  mutate((d) => {
+                    if (d.type === 'api_trigger') {
+                      d.config.sse = { ...d.config.sse, maxDurationMs: Number(e.target.value) };
+                    }
+                  })
+                }
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] text-muted-foreground">空闲超时 (ms)</Label>
+              <Input
+                type="number"
+                value={node.config.sse?.idleTimeoutMs ?? 60000}
+                disabled={readOnly}
+                onChange={(e) =>
+                  mutate((d) => {
+                    if (d.type === 'api_trigger') {
+                      d.config.sse = { ...d.config.sse, idleTimeoutMs: Number(e.target.value) };
+                    }
+                  })
+                }
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] text-muted-foreground">最大事件数</Label>
+              <Input
+                type="number"
+                value={node.config.sse?.maxEvents ?? 5000}
+                disabled={readOnly}
+                onChange={(e) =>
+                  mutate((d) => {
+                    if (d.type === 'api_trigger') {
+                      d.config.sse = { ...d.config.sse, maxEvents: Number(e.target.value) };
+                    }
+                  })
+                }
+                className="font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3">
           <Label className="w-20 shrink-0 text-[11.5px] text-muted-foreground">访问鉴权</Label>
           <div className="min-w-0 flex-1">
             <Tabs
@@ -550,9 +651,15 @@ export function ApiResponseForm({
   scriptModules,
   jsPackages,
   mutate,
-}: NodeFormBaseProps<Extract<FlowNode, { type: 'api_response' }>>) {
+  isSseMode = false,
+}: NodeFormBaseProps<Extract<FlowNode, { type: 'api_response' }>> & { isSseMode?: boolean }) {
   return (
     <section className="space-y-3.5">
+      {isSseMode && (
+        <div className="rounded-md border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11.5px] text-indigo-700">
+          当前编排为 SSE 流式模式：已开流后，此节点配置将作为可选的结束帧（<code className="font-mono">event: done</code>）发出，不支持 binary。
+        </div>
+      )}
       <ParamMappingEditor
         scriptModules={scriptModules}
         jsPackages={jsPackages}

@@ -228,6 +228,7 @@ export interface NewJsPackageForm {
   version: string;
   description: string;
   bundleCode: string;
+  moduleFormat: 'cjs' | 'esm';
 }
 
 export function ImportJsPackageDialog({
@@ -322,6 +323,19 @@ export function ImportJsPackageDialog({
             {errors.defaultAlias && (
               <p className="text-[11px] text-destructive">{errors.defaultAlias}</p>
             )}
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[11px] text-muted-foreground">模块格式</Label>
+            <SelectField
+              value={form.moduleFormat}
+              onValueChange={(value) =>
+                setForm((p) => ({ ...p, moduleFormat: value === 'esm' ? 'esm' : 'cjs' }))
+              }
+              options={[
+                { value: 'cjs', label: 'CommonJS (module.exports)' },
+                { value: 'esm', label: 'ES Module (export default / export)' },
+              ]}
+            />
           </div>
           <div className="space-y-1">
             <Label className="text-[11px] text-muted-foreground">版本号</Label>

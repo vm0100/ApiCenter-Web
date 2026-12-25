@@ -423,6 +423,7 @@ const HTTP_DESCRIPTOR: ConnectorDescriptor = {
     supportsSchemaInspection: false,
     supportsDynamicOptions: false,
     supportsActionAnalysis: false,
+    supportsStreaming: true,
   },
 };
 
@@ -695,6 +696,7 @@ function buildDatabaseActionDescriptor(action: ConnectorActionSummary): Connecto
               required: true,
               props: {
                 optionKey: 'tables',
+                clearPathsOnChange: ['inputs.rows'],
               },
             },
           ],
@@ -705,11 +707,14 @@ function buildDatabaseActionDescriptor(action: ConnectorActionSummary): Connecto
           fields: [
             {
               bindPath: 'inputs.rows',
-              label: isInsert ? '待写入数据数组' : '待更新数据数组',
-              controlType: 'body_mapper',
+              label: isInsert ? '待写入数据' : '待更新数据',
+              controlType: 'dynamic_table_rows',
               required: true,
               hint: isInsert ? null : '传入对象数组，每条记录必须包含目标表主键',
               props: {
+                optionKey: 'table_columns',
+                dependsOnBindPath: 'settings.table',
+                mode: isInsert ? 'insert' : 'update',
                 schema: {
                   name: 'rows',
                   type: 'array',

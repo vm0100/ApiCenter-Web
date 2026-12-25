@@ -43,7 +43,7 @@ export function ExecutionReplayPage() {
           setSelectedNodeId(failure.nodeId);
           setActiveIterations(failure.iterations);
         } else {
-          setSelectedNodeId(d.flowDsl?.trigger?.name ?? null);
+          setSelectedNodeId(d.flowDsl?.trigger?.id ?? null);
           setActiveIterations({});
         }
       })

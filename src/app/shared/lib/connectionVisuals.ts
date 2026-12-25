@@ -1,4 +1,4 @@
-import { Database, Globe, Plug, Server, type LucideIcon } from 'lucide-react';
+import { Box, Database, Globe, Plug, type LucideIcon } from 'lucide-react';
 import type { ConnectionDto } from '../types/apicenter';
 
 export interface ProviderVisual {
@@ -14,22 +14,22 @@ export function getConnectionProviderVisual(providerType: ConnectionDto['provide
       return {
         label: 'HTTP / REST',
         shortTag: 'HTTP',
-        bgClass: 'bg-[#3b82f6] text-white',
+        bgClass: 'bg-[#1677ff] text-white',
         Icon: Globe,
       };
     case 'mysql':
       return {
         label: 'MySQL',
         shortTag: 'MySQL',
-        bgClass: 'bg-[#5c7ea8] text-white',
+        bgClass: 'bg-[#00758f] text-white',
         Icon: Database,
       };
     case 'redis':
       return {
         label: 'Redis',
         shortTag: 'Redis',
-        bgClass: 'bg-[#e11d48] text-white',
-        Icon: Server,
+        bgClass: 'bg-[#d82c20] text-white',
+        Icon: Box,
       };
     default: {
       const upper = String(providerType || 'EXT').toUpperCase();

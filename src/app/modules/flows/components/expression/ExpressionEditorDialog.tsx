@@ -74,7 +74,7 @@ function ExpressionEditorDialogBody({
       <ScriptWorkspaceEditor
         value={draftExpr}
         onChange={setDraftExpr}
-        placeholder="编写 JavaScript 表达式，点击右侧变量或脚本即可在光标处插入"
+        placeholder="编写 JavaScript 函数体（须使用 return 返回结果），点击右侧变量或脚本即可在光标处插入"
         variables={variables}
         imports={draftImports}
         onImportsChange={setDraftImports}

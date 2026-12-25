@@ -469,7 +469,7 @@ export function ListOpForm({
                   if (d.type === 'list_op') d.config.predicateExpr = e.target.value;
                 })
               }
-              placeholder="例如：item.amount > 100"
+              placeholder="例如：return item.amount > 100;"
               className="bg-muted/50 font-mono text-indigo-700 focus-visible:bg-card"
             />
           </div>

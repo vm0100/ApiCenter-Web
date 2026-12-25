@@ -5,7 +5,7 @@ import { Input } from '@/app/shared/components/ui/input';
 import { Label } from '@/app/shared/components/ui/label';
 import { SelectField } from '@/app/shared/components/ui/select-field';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
-import { recoerceConstSpec, resolveConditionRightExpectedType } from '@/app/shared/lib/flowUtils';
+import { generateBranchId, recoerceConstSpec, resolveConditionRightExpectedType } from '@/app/shared/lib/flowUtils';
 import type {
   ConditionRule,
   FlowNode,
@@ -201,7 +201,7 @@ export function ConditionForm({
                 if (d.type !== 'condition') return;
                 const idx = Math.max(0, d.config.branches.length - 1);
                 d.config.branches.splice(idx, 0, {
-                  id: `branch_${Date.now().toString().slice(-4)}`,
+                  id: generateBranchId(new Set(d.config.branches.map((b) => b.id))),
                   label: `条件 ${d.config.branches.length}`,
                   isDefault: false,
                   mode: 'rules',
@@ -502,7 +502,7 @@ export function ParallelForm({
                 mutate((d) => {
                   if (d.type === 'parallel') {
                     d.config.branches.push({
-                      id: `par_${Date.now().toString().slice(-4)}`,
+                      id: generateBranchId(new Set(d.config.branches.map((b) => b.id))),
                       name: `并行支路 ${d.config.branches.length + 1}`,
                       steps: [],
                     });
@@ -643,19 +643,58 @@ export function ThrowErrorForm({
         </div>
       </div>
       <div className="border-t border-border/70 pt-3.5">
-        <ParamMappingEditor
-          scriptModules={scriptModules}
-          jsPackages={jsPackages}
-          label="异常响应体"
-          layout="horizontal"
-          value={node.config.body ?? { sourceType: 'object', properties: {} }}
-          onChange={(v) =>
-            mutate((d) => {
-              if (d.type === 'throw_error') d.config.body = v;
-            })
-          }
-          variables={variables}
-        />
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <Label className="text-[11.5px] text-muted-foreground">
+            自定义异常响应体（留空则由路由/全局错误模板接管）
+          </Label>
+          {node.config.body != null ? (
+            <button
+              type="button"
+              onClick={() =>
+                mutate((d) => {
+                  if (d.type === 'throw_error') {
+                    delete d.config.body;
+                    delete d.config.bodyMode;
+                    delete d.config.contentType;
+                  }
+                })
+              }
+              className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              恢复模板接管
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                mutate((d) => {
+                  if (d.type === 'throw_error') {
+                    d.config.bodyMode = 'json';
+                    d.config.body = { sourceType: 'object', properties: {} };
+                  }
+                })
+              }
+              className="text-[11px] text-primary underline-offset-2 hover:underline"
+            >
+              覆盖响应体
+            </button>
+          )}
+        </div>
+        {node.config.body != null && (
+          <ParamMappingEditor
+            scriptModules={scriptModules}
+            jsPackages={jsPackages}
+            label="异常响应体"
+            layout="horizontal"
+            value={node.config.body}
+            onChange={(v) =>
+              mutate((d) => {
+                if (d.type === 'throw_error') d.config.body = v;
+              })
+            }
+            variables={variables}
+          />
+        )}
       </div>
     </section>
   );

@@ -4,11 +4,6 @@ import type {
   FlowNode,
   ProjectedNodeState,
 } from '../../types/apicenter.ts';
-import {
-  combineNodePath,
-  getBranchPathSegment,
-  NODE_PATH_SEPARATOR,
-} from './nodeTree.ts';
 
 export function indexRecordsByScope(
   nodes: ExecutionNodeRecordDto[],
@@ -34,11 +29,11 @@ export function projectReplayNodes(
   const result = new Map<string, ProjectedNodeState>();
   if (!detail.flowDsl) return result;
 
-  const recordOne = (nodePath: string, scopePath: string) => {
-    const attempts = recordIndex.get(`${scopePath}::${nodePath}`) ?? [];
+  const recordOne = (nodeId: string, scopePath: string) => {
+    const attempts = recordIndex.get(`${scopePath}::${nodeId}`) ?? [];
     const latest = attempts[attempts.length - 1] ?? null;
-    result.set(nodePath, {
-      scopePath: `${scopePath}/${nodePath}`,
+    result.set(nodeId, {
+      scopePath: `${scopePath}/${nodeId}`,
       status: latest ? latest.status : 'skipped',
       durationMs: latest ? latest.durationMs : null,
       attempt: latest ? latest.attempt : 0,
@@ -48,36 +43,36 @@ export function projectReplayNodes(
     });
   };
 
-  const walk = (nodes: FlowNode[], parentPath: string | null, parentScope: string) => {
+  const walk = (nodes: FlowNode[], parentScope: string) => {
     for (const node of nodes) {
-      const nodePath = combineNodePath(parentPath, node.name);
-      recordOne(nodePath, parentScope);
-      const containerScopePrefix = `${parentScope}/${node.name}`;
+      recordOne(node.id, parentScope);
+      const containerScopePrefix = `${parentScope}/${node.id}`;
       switch (node.type) {
         case 'condition':
           for (const b of node.config.branches) {
-            const seg = getBranchPathSegment(node, b);
-            walk(b.steps, combineNodePath(nodePath, seg), `${containerScopePrefix}[${seg}]`);
+            walk(b.steps, `${containerScopePrefix}[${b.id}]`);
           }
           break;
         case 'foreach':
         case 'while': {
-          const iter = activeIterations[nodePath] ?? activeIterations[node.name] ?? 0;
-          walk(node.config.steps, nodePath, `${containerScopePrefix}[${iter}]`);
+          const iter = activeIterations[node.id] ?? 0;
+          walk(node.config.steps, `${containerScopePrefix}[${iter}]`);
           break;
         }
         case 'parallel':
           for (const b of node.config.branches) {
-            const seg = getBranchPathSegment(node, b);
-            walk(b.steps, combineNodePath(nodePath, seg), `${containerScopePrefix}[${seg}]`);
+            walk(b.steps, `${containerScopePrefix}[${b.id}]`);
           }
           break;
         case 'try_catch':
-          walk(node.config.trySteps, combineNodePath(nodePath, 'try'), `${containerScopePrefix}[try]`);
-          walk(node.config.catchSteps, combineNodePath(nodePath, 'catch'), `${containerScopePrefix}[catch]`);
+          walk(node.config.trySteps, `${containerScopePrefix}[try]`);
+          walk(node.config.catchSteps, `${containerScopePrefix}[catch]`);
           break;
         case 'db_transaction':
-          walk(node.config.steps, nodePath, `${containerScopePrefix}[tx]`);
+          walk(node.config.steps, `${containerScopePrefix}[tx]`);
+          break;
+        case 'redis_lock':
+          walk(node.config.steps, `${containerScopePrefix}[lock]`);
           break;
         default:
           break;
@@ -86,11 +81,11 @@ export function projectReplayNodes(
   };
 
   if (detail.flowDsl.trigger) {
-    recordOne(detail.flowDsl.trigger.name, 'root');
+    recordOne(detail.flowDsl.trigger.id, 'root');
   }
-  walk(detail.flowDsl.steps, null, 'root');
+  walk(detail.flowDsl.steps, 'root');
   if (detail.flowDsl.response) {
-    recordOne(detail.flowDsl.response.name, 'root');
+    recordOne(detail.flowDsl.response.id, 'root');
   }
   return result;
 }
@@ -128,8 +123,7 @@ export function extractLoopIterationCounts(
   loopNodeId: string,
 ): number[] {
   const indices = new Set<number>();
-  const loopName = loopNodeId.split(NODE_PATH_SEPARATOR).pop() ?? loopNodeId;
-  const re = new RegExp(`/${escapeRegExp(loopName)}\\[(\\d+)\\]`);
+  const re = new RegExp(`/${escapeRegExp(loopNodeId)}\\[(\\d+)\\]`);
   for (const r of nodes) {
     const m = re.exec(r.scopePath);
     if (m) indices.add(Number(m[1]));

@@ -18,10 +18,12 @@ import type {
   ScriptModuleDto,
   VariableTreeNode,
 } from '@/app/shared/types/apicenter';
+import { ParamMappingEditor } from '../../expression/ParamMappingEditor';
 import { BodyMapperWidget } from './action-ui/BodyMapperWidget';
 import { CodeEditorWidget } from './action-ui/CodeEditorWidget';
 import { DynamicFieldConditionsWidget } from './action-ui/DynamicFieldConditionsWidget';
 import { DynamicSelectWidget } from './action-ui/DynamicSelectWidget';
+import { DynamicTableRowsWidget } from './action-ui/DynamicTableRowsWidget';
 import { KeyValueWidget } from './action-ui/KeyValueWidget';
 import { ParamMappingListWidget } from './action-ui/ParamMappingListWidget';
 import { ParamMappingTableWidget } from './action-ui/ParamMappingTableWidget';
@@ -204,6 +206,32 @@ function UiFieldWidget({
         />
       );
 
+    case 'param_mapping':
+      return (
+        <div className="space-y-1">
+          <div className="flex items-center gap-3">
+            <Label className="w-20 shrink-0 text-xs text-muted-foreground">
+              {field.label} {field.required && <span className="text-destructive">*</span>}
+            </Label>
+            <div className="min-w-0 flex-1">
+              <ParamMappingEditor
+                value={isParamMappingSpec(value) ? value : { sourceType: 'const', value: value ?? '' }}
+                onChange={setFieldValue}
+                variables={variables}
+                scriptModules={scriptModules}
+                jsPackages={jsPackages}
+                label={field.label}
+                hideLabel
+                compact
+                disabled={readOnly}
+                expectedType={typeof props.expectedType === 'string' ? props.expectedType : undefined}
+              />
+            </div>
+          </div>
+          {field.hint && <p className="pl-[92px] text-[11px] text-muted-foreground">{field.hint}</p>}
+        </div>
+      );
+
     case 'param_mapping_list':
       return (
         <ParamMappingListWidget
@@ -279,6 +307,22 @@ function UiFieldWidget({
           field={field}
           conditionsValue={value}
           onChangeConditions={setFieldValue}
+          props={props}
+          connectionCode={connectionCode}
+          config={config}
+          variables={variables}
+          scriptModules={scriptModules}
+          jsPackages={jsPackages}
+          readOnly={readOnly}
+        />
+      );
+
+    case 'dynamic_table_rows':
+      return (
+        <DynamicTableRowsWidget
+          field={field}
+          value={value}
+          onChange={setFieldValue}
           props={props}
           connectionCode={connectionCode}
           config={config}
@@ -372,7 +416,13 @@ function UiFieldWidget({
           <Textarea
             rows={Number(props.rows ?? 3)}
             disabled={readOnly}
-            value={value !== undefined && value !== null ? String(value) : ''}
+            value={
+              value !== undefined && value !== null
+                ? typeof value === 'object'
+                  ? JSON.stringify(value)
+                  : String(value)
+                : ''
+            }
             onChange={(e) => setFieldValue(e.target.value)}
             placeholder={typeof props.placeholder === 'string' ? props.placeholder : undefined}
           />
@@ -390,7 +440,13 @@ function UiFieldWidget({
             <div className="min-w-0 flex-1">
               <Input
                 disabled={readOnly}
-                value={value !== undefined && value !== null ? String(value) : ''}
+                value={
+                  value !== undefined && value !== null
+                    ? typeof value === 'object'
+                      ? JSON.stringify(value)
+                      : String(value)
+                    : ''
+                }
                 onChange={(e) => setFieldValue(e.target.value)}
                 placeholder={typeof props.placeholder === 'string' ? props.placeholder : undefined}
                 className="font-mono"

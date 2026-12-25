@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { ApiCenterStore } from './store.ts';
-import { requireAdminAuth } from './routes/common.ts';
+import { requireAuthenticated } from './routes/common.ts';
+import { createAuthRouter } from './routes/auth.ts';
 import { createFlowsRouter } from './routes/flows.ts';
 import { createConnectionsRouter } from './routes/connections.ts';
 import { createScriptsRouter } from './routes/scripts.ts';
@@ -11,7 +12,8 @@ import { createSettingsRouter } from './routes/settings.ts';
 
 export function createApiCenterRouter(store: ApiCenterStore): Router {
   const router = Router();
-  router.use(requireAdminAuth(store));
+  router.use(createAuthRouter(store));
+  router.use(requireAuthenticated(store));
   router.use(createFlowsRouter(store));
   router.use(createConnectionsRouter(store));
   router.use(createScriptsRouter(store));

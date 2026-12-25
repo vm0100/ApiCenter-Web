@@ -14,6 +14,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { ConnectorIconBadge } from '@/app/shared/components/ConnectorIconBadge';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
@@ -22,6 +23,7 @@ import { getConnectionProviderVisual } from '@/app/shared/lib/connectionVisuals'
 import { canDropNode } from '@/app/shared/lib/flowUtils';
 import type {
   ConnectionDto,
+  ConnectorDescriptor,
   DragSource,
   DropTarget,
   FlowDefinition,
@@ -34,6 +36,7 @@ interface NodePalettePanelProps {
   dsl: FlowDefinition;
   descriptors: NodeDescriptorDto[];
   connections: ConnectionDto[];
+  connectorDescriptors?: ConnectorDescriptor[];
   activeInsertTarget: DropTarget | null;
   onPickNode: (type: FlowNodeType) => void;
   onPickConnection: (conn: ConnectionDto) => void;
@@ -68,6 +71,7 @@ export function NodePalettePanel({
   dsl,
   descriptors,
   connections,
+  connectorDescriptors = [],
   activeInsertTarget,
   onPickNode,
   onPickConnection,
@@ -75,6 +79,14 @@ export function NodePalettePanel({
 }: NodePalettePanelProps) {
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  const connectorDescriptorMap = useMemo(() => {
+    const map = new Map<string, ConnectorDescriptor>();
+    for (const d of connectorDescriptors) {
+      map.set(d.providerCode, d);
+    }
+    return map;
+  }, [connectorDescriptors]);
 
   const isSearching = search.trim().length > 0;
   const query = search.trim().toLowerCase();
@@ -375,11 +387,13 @@ export function NodePalettePanel({
                                       className="pointer-events-none absolute top-1/2 -left-2.5 h-px w-2.5 bg-border"
                                     />
 
-                                    <span
-                                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${visual.bgClass}`}
-                                    >
-                                      <visual.Icon className="h-3.5 w-3.5" />
-                                    </span>
+                                    <ConnectorIconBadge
+                                      providerCode={conn.providerType}
+                                      icon={connectorDescriptorMap.get(conn.providerType)?.icon}
+                                      size="sm"
+                                      showTag={false}
+                                      className="h-7 w-7 rounded-md"
+                                    />
 
                                     <div className="min-w-0 flex-1">
                                       <div className="flex items-center gap-1.5">

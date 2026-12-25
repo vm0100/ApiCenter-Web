@@ -1,10 +1,43 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import {
-  timingSafeStringEqual,
-  verifySecretHash,
-  type ApiCenterStore,
-} from '../store.ts';
+import type { ApiCenterStore, MockUserRecord } from '../store.ts';
+
+export const AUTH_COOKIE_NAME = 'apicenter.auth';
+
+export const ROLE_DESCRIPTORS = [
+  {
+    name: 'SuperAdmin',
+    displayName: '超级管理员',
+    description: '拥有控制面全部权限，含用户权限管理、系统设置与全部资产编排操作。',
+    isSystem: true,
+    permissions: ['ControlPlane.Read', 'ControlPlane.WriteAssets', 'ControlPlane.ManageSystem'],
+  },
+  {
+    name: 'Developer',
+    displayName: '开发者',
+    description: '可查看与编排流程、连接、脚本、变量、定时任务及 OAuth 客户端。',
+    isSystem: true,
+    permissions: ['ControlPlane.Read', 'ControlPlane.WriteAssets'],
+  },
+  {
+    name: 'Viewer',
+    displayName: '只读成员',
+    description: '仅可查看控制面资产、运行回放、系统设置与操作日志。',
+    isSystem: true,
+    permissions: ['ControlPlane.Read'],
+  },
+] as const;
+
+export function getPermissionsForRoles(roles: string[]): string[] {
+  const perms = new Set<string>();
+  for (const role of roles) {
+    const desc = ROLE_DESCRIPTORS.find((d) => d.name === role);
+    if (desc) {
+      for (const p of desc.permissions) perms.add(p);
+    }
+  }
+  return [...perms];
+}
 
 export function sendApiError(
   res: Response,
@@ -38,39 +71,62 @@ export function paginateItems<T>(items: T[], req: Request) {
   };
 }
 
-export function getEffectiveAdminSecretSource(store: ApiCenterStore): {
-  mode: 'env' | 'stored' | 'none';
-  envValue?: string;
-} {
-  const envSecret = process.env.APICENTER_ADMIN_SECRET?.trim();
-  if (envSecret) return { mode: 'env', envValue: envSecret };
-  if (store.adminSecret.hash) return { mode: 'stored' };
-  return { mode: 'none' };
+export function readAuthCookie(req: Request): string | null {
+  const header = req.header('Cookie');
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === AUTH_COOKIE_NAME) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return null;
 }
 
-export function requireAdminAuth(store: ApiCenterStore) {
+export function resolveSessionUser(req: Request, store: ApiCenterStore): MockUserRecord | null {
+  const token = readAuthCookie(req);
+  if (!token) return null;
+  const session = store.sessions.get(token);
+  if (!session) return null;
+  if (Date.parse(session.expiresAt) <= Date.now()) {
+    store.sessions.delete(token);
+    return null;
+  }
+  const user = store.users.find((u) => u.id === session.userId);
+  if (!user || !user.isEnabled) {
+    store.sessions.delete(token);
+    return null;
+  }
+  return user;
+}
+
+export function requireAuthenticated(store: ApiCenterStore) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const source = getEffectiveAdminSecretSource(store);
-    if (source.mode === 'none') {
-      next();
+    const user = resolveSessionUser(req, store);
+    if (!user) {
+      sendApiError(res, 401, 'AUTH_UNAUTHORIZED', '请先登录控制面。');
       return;
     }
-
-    const provided = req.header('X-Admin-Secret')?.trim();
-    if (!provided) {
-      sendApiError(res, 401, 'AUTH_ADMIN_SECRET_MISSING', '缺少 X-Admin-Secret 管理密钥');
-      return;
-    }
-
-    const valid =
-      source.mode === 'env'
-        ? timingSafeStringEqual(provided, source.envValue!)
-        : verifySecretHash(provided, store.adminSecret.hash!);
-
-    if (!valid) {
-      sendApiError(res, 401, 'AUTH_ADMIN_SECRET_INVALID', '管理密钥校验失败');
-      return;
-    }
+    res.locals.currentUser = user;
     next();
   };
+}
+
+export function requireSuperAdmin(_req: Request, res: Response, next: NextFunction): void {
+  const user = res.locals.currentUser as MockUserRecord | undefined;
+  if (!user || !user.roles.includes('SuperAdmin')) {
+    sendApiError(res, 403, 'AUTH_FORBIDDEN', '当前账号无权执行此操作。');
+    return;
+  }
+  next();
+}
+
+export function revokeUserSessions(store: ApiCenterStore, userId: string, exceptToken?: string): void {
+  for (const [token, session] of store.sessions.entries()) {
+    if (session.userId === userId && token !== exceptToken) {
+      store.sessions.delete(token);
+    }
+  }
 }

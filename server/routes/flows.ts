@@ -152,6 +152,10 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
       sendApiError(res, 404, 'COMMON_NOT_FOUND', '父级编排分组不存在');
       return;
     }
+    if (store.groups.some((g) => g.parentId === parentId && g.name.toLowerCase() === name.toLowerCase())) {
+      sendApiError(res, 409, 'COMMON_DUPLICATE_CODE', `同级已存在名为 '${name}' 的编排分组。`);
+      return;
+    }
     const groupId = newId('grp');
     const sortOrder = typeof req.body?.sortOrder === 'number' && Number.isFinite(req.body.sortOrder)
       ? Math.trunc(req.body.sortOrder)
@@ -189,6 +193,10 @@ export function createFlowsRouter(store: ApiCenterStore): Router {
       typeof req.body?.parentId === 'string' && req.body.parentId.trim()
         ? req.body.parentId.trim()
         : null;
+    if (store.groups.some((g) => g.groupId !== group.groupId && g.parentId === nextParentId && g.name.toLowerCase() === name.toLowerCase())) {
+      sendApiError(res, 409, 'COMMON_DUPLICATE_CODE', `同级已存在名为 '${name}' 的编排分组。`);
+      return;
+    }
     if (nextParentId !== null) {
       if (nextParentId === group.groupId) {
         sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '分组不能将自身设置为父分组。');

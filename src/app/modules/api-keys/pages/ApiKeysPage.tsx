@@ -64,6 +64,9 @@ export function ApiKeysPage() {
   const [scopes, setScopes] = useState('sso:read, order:read');
   const [expiresAtLocal, setExpiresAtLocal] = useState('');
   const [description, setDescription] = useState('');
+  const [pendingRotate, setPendingRotate] = useState<ApiKeyDto | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ApiKeyDto | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   const load = async (isActive: () => boolean = () => true) => {
     try {
@@ -166,8 +169,10 @@ export function ApiKeysPage() {
   };
 
   const handleRotate = async (k: ApiKeyDto) => {
+    setConfirming(true);
     try {
       const rotated = await rotateOAuthClientSecret(k.oauthClientId);
+      setPendingRotate(null);
       setOneTimeSecret({
         clientName: rotated.clientName,
         clientId: rotated.clientId,
@@ -177,6 +182,8 @@ export function ApiKeysPage() {
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -202,12 +209,16 @@ export function ApiKeysPage() {
   };
 
   const handleDelete = async (k: ApiKeyDto) => {
+    setConfirming(true);
     try {
       await deleteOAuthClient(k.oauthClientId);
+      setPendingDelete(null);
       toast.success('客户端已删除');
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -315,7 +326,7 @@ export function ApiKeysPage() {
                           type="button"
                           variant="outline"
                           size="xs"
-                          onClick={() => handleRotate(k)}
+                          onClick={() => setPendingRotate(k)}
                           title="轮换密钥"
                         >
                           <RefreshCw className="h-3 w-3" />
@@ -325,7 +336,7 @@ export function ApiKeysPage() {
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          onClick={() => handleDelete(k)}
+                          onClick={() => setPendingDelete(k)}
                           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                           title="删除客户端"
                         >
@@ -487,6 +498,54 @@ export function ApiKeysPage() {
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingRotate !== null} onOpenChange={(o) => !o && !confirming && setPendingRotate(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>确认轮换密钥</DialogTitle>
+            <DialogDescription>
+              确定轮换客户端「{pendingRotate?.clientName}」的 Client Secret？轮换后旧密钥将立即失效，新密钥仅展示一次。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={confirming} onClick={() => setPendingRotate(null)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={confirming}
+              onClick={() => pendingRotate && void handleRotate(pendingRotate)}
+            >
+              {confirming ? '轮换中...' : '确认轮换'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingDelete !== null} onOpenChange={(o) => !o && !confirming && setPendingDelete(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>确认删除客户端</DialogTitle>
+            <DialogDescription>
+              确定删除客户端「{pendingDelete?.clientName}」？此操作不可撤销，依赖该凭证的调用将立即失败。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={confirming} onClick={() => setPendingDelete(null)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={confirming}
+              onClick={() => pendingDelete && void handleDelete(pendingDelete)}
+            >
+              {confirming ? '删除中...' : '确认删除'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

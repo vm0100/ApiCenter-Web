@@ -30,6 +30,7 @@ import {
   type EditorExtraLib,
 } from './monacoConfig';
 import { ensureMonacoConfigured, isMonacoConfigured } from './monacoSetup';
+import { applyStepPillDecorations } from './stepPillDecorations';
 
 const MONACO_LOADING_FALLBACK = (
   <div className="flex h-full w-full items-center justify-center bg-card font-mono text-[11px] text-muted-foreground">
@@ -128,6 +129,7 @@ export interface LightCodeEditorProps {
   readOnly?: boolean;
   completionContext?: EditorCompletionContext;
   extraLibs?: EditorExtraLib[];
+  stepDisplayMap?: Record<string, string>;
   onInsertReady?: (insertFn: ((text: string) => void) | null) => void;
   className?: string;
 }
@@ -148,6 +150,7 @@ export function LightCodeEditor({
   readOnly = false,
   completionContext,
   extraLibs,
+  stepDisplayMap,
   onInsertReady,
   className = '',
 }: LightCodeEditorProps) {
@@ -161,6 +164,9 @@ export function LightCodeEditor({
   }, [reactId, monacoLanguage]);
   const mountedUriRef = useRef<string | null>(null);
   const editorRef = useRef<MonacoEditorInstance | null>(null);
+  const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
+  const pillDecorationsRef = useRef<ReturnType<MonacoEditorInstance['createDecorationsCollection']> | null>(null);
+  const pillDisposablesRef = useRef<Array<{ dispose: () => void }>>([]);
   const focusDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const onChangeRef = useRef(onChange);
   const onInsertReadyRef = useRef(onInsertReady);
@@ -189,6 +195,7 @@ export function LightCodeEditor({
 
   const completionContextRef = useRef(stableCompletionContext);
   const extraLibsRef = useRef(extraLibs);
+  const stepDisplayMapRef = useRef(stepDisplayMap);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -198,7 +205,20 @@ export function LightCodeEditor({
     latestValueRef.current = value;
     completionContextRef.current = stableCompletionContext;
     extraLibsRef.current = extraLibs;
+    stepDisplayMapRef.current = stepDisplayMap;
   });
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    const collection = pillDecorationsRef.current;
+    if (!editor || !monaco || !collection) return;
+    if (monacoLanguage !== 'javascript') {
+      collection.set([]);
+      return;
+    }
+    applyStepPillDecorations(editor, monaco, collection, stepDisplayMap);
+  }, [stepDisplayMap, monacoLanguage, value]);
 
   useEffect(() => {
     const uri = editorRef.current?.getModel()?.uri.toString() ?? modelPath;
@@ -257,6 +277,11 @@ export function LightCodeEditor({
     return () => {
       focusDisposableRef.current?.dispose();
       focusDisposableRef.current = null;
+      for (const d of pillDisposablesRef.current) d.dispose();
+      pillDisposablesRef.current = [];
+      pillDecorationsRef.current?.clear();
+      pillDecorationsRef.current = null;
+      monacoRef.current = null;
       editorRef.current = null;
       onInsertReadyRef.current?.(null);
     };
@@ -264,7 +289,23 @@ export function LightCodeEditor({
 
   const handleMount: OnMount = useCallback((editor, monacoInstance) => {
     editorRef.current = editor;
+    monacoRef.current = monacoInstance;
     monacoInstance.editor.setTheme(APICENTER_MONACO_THEME);
+
+    const collection = editor.createDecorationsCollection([]);
+    pillDecorationsRef.current = collection;
+    const refreshPills = () => {
+      if (monacoLanguageRef.current !== 'javascript') {
+        collection.set([]);
+        return;
+      }
+      applyStepPillDecorations(editor, monacoInstance, collection, stepDisplayMapRef.current);
+    };
+    for (const d of pillDisposablesRef.current) d.dispose();
+    pillDisposablesRef.current = [
+      editor.onDidChangeModelContent(refreshPills),
+      editor.onDidChangeCursorSelection(refreshPills),
+    ];
 
     const model = editor.getModel();
     const currentVal = latestValueRef.current;
@@ -295,6 +336,7 @@ export function LightCodeEditor({
         }
       });
     }
+    refreshPills();
 
     onInsertReadyRef.current?.((snippet: string) => {
       const targetModel = editor.getModel();

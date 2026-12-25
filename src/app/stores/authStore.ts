@@ -1,68 +1,62 @@
 import { create } from 'zustand';
 
-const SECRET_STORAGE_KEY = 'apicenter_admin_secret';
+export type ControlPlaneRole = 'SuperAdmin' | 'Developer' | 'Viewer';
 
-function readInitialSecret(): string | null {
-  try {
-    return (
-      sessionStorage.getItem(SECRET_STORAGE_KEY) ??
-      localStorage.getItem(SECRET_STORAGE_KEY)
-    );
-  } catch {
-    return null;
-  }
+export interface AuthUser {
+  id: string;
+  userName: string;
+  displayName: string;
+  email: string | null;
+  roles: string[];
+  permissions: string[];
+  lastLoginAt: string | null;
 }
 
-function writeSecretStorage(secret: string, persistLocal: boolean): void {
-  try {
-    sessionStorage.removeItem(SECRET_STORAGE_KEY);
-    localStorage.removeItem(SECRET_STORAGE_KEY);
-    (persistLocal ? localStorage : sessionStorage).setItem(SECRET_STORAGE_KEY, secret);
-  } catch {
-    // Ignore storage errors in restricted environments
-  }
+export type AuthStatus = 'unknown' | 'authenticated' | 'unauthenticated';
+
+export const CONTROL_PLANE_PERMISSIONS = {
+  read: 'ControlPlane.Read',
+  writeAssets: 'ControlPlane.WriteAssets',
+  manageSystem: 'ControlPlane.ManageSystem',
+} as const;
+
+export function hasPermission(user: AuthUser | null, permission: string): boolean {
+  return Boolean(user?.permissions.includes(permission));
 }
 
-function clearSecretStorage(): void {
-  try {
-    sessionStorage.removeItem(SECRET_STORAGE_KEY);
-    localStorage.removeItem(SECRET_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors in restricted environments
-  }
+export function isSuperAdmin(user: AuthUser | null): boolean {
+  return Boolean(user?.roles.includes('SuperAdmin'));
+}
+
+export function canWriteAssets(user: AuthUser | null): boolean {
+  return hasPermission(user, CONTROL_PLANE_PERMISSIONS.writeAssets);
 }
 
 export interface AuthState {
-  adminSecret: string | null;
-  unlocked: boolean;
-  unlockModalOpen: boolean;
-  pendingResolvers: Array<(unlocked: boolean) => void>;
+  user: AuthUser | null;
+  status: AuthStatus;
+  reauthModalOpen: boolean;
+  pendingResolvers: Array<(reauthenticated: boolean) => void>;
 
-  setSecret: (secret: string, persistLocal?: boolean) => void;
-  clearSecret: () => void;
-  markUnlocked: () => void;
-  openUnlockModal: () => void;
-  requestUnlock: () => Promise<boolean>;
-  resolveUnlock: (unlocked: boolean) => void;
-  cancelUnlock: () => void;
+  setUser: (user: AuthUser) => void;
+  clearUser: () => void;
+  requestReauth: () => Promise<boolean>;
+  resolveReauth: (reauthenticated: boolean) => void;
+  cancelReauth: () => void;
 }
 
-const initialSecret = readInitialSecret();
-
 export const useAuthStore = create<AuthState>((set, get) => ({
-  adminSecret: initialSecret,
-  unlocked: Boolean(initialSecret),
-  unlockModalOpen: false,
+  user: null,
+  status: 'unknown',
+  reauthModalOpen: false,
   pendingResolvers: [],
 
-  setSecret: (secret, persistLocal = false) => {
-    const trimmed = secret.trim();
-    writeSecretStorage(trimmed, persistLocal);
+  setUser: (user) => {
     const resolvers = get().pendingResolvers;
     set({
-      adminSecret: trimmed,
-      unlocked: true,
-      unlockModalOpen: false,
+      user,
+      status: 'authenticated',
+      reauthModalOpen: false,
       pendingResolvers: [],
     });
     for (const resolve of resolvers) {
@@ -70,53 +64,50 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  clearSecret: () => {
-    clearSecretStorage();
-    set({
-      adminSecret: null,
-      unlocked: false,
-    });
-  },
-
-  markUnlocked: () => {
+  clearUser: () => {
     const resolvers = get().pendingResolvers;
     set({
-      unlocked: true,
-      unlockModalOpen: false,
+      user: null,
+      status: 'unauthenticated',
+      reauthModalOpen: false,
       pendingResolvers: [],
     });
     for (const resolve of resolvers) {
-      resolve(true);
+      resolve(false);
     }
   },
 
-  openUnlockModal: () => {
-    set({ unlockModalOpen: true });
-  },
-
-  requestUnlock: () => {
+  requestReauth: () => {
     return new Promise<boolean>((resolve) => {
       set((state) => ({
-        unlocked: false,
-        unlockModalOpen: true,
+        reauthModalOpen: true,
         pendingResolvers: [...state.pendingResolvers, resolve],
       }));
     });
   },
 
-  resolveUnlock: (unlocked) => {
+  resolveReauth: (reauthenticated) => {
     const resolvers = get().pendingResolvers;
     set({
-      unlocked,
-      unlockModalOpen: false,
+      reauthModalOpen: false,
       pendingResolvers: [],
+      status: reauthenticated ? 'authenticated' : get().status,
     });
     for (const resolve of resolvers) {
-      resolve(unlocked);
+      resolve(reauthenticated);
     }
   },
 
-  cancelUnlock: () => {
-    get().resolveUnlock(false);
+  cancelReauth: () => {
+    const resolvers = get().pendingResolvers;
+    set({
+      user: null,
+      status: 'unauthenticated',
+      reauthModalOpen: false,
+      pendingResolvers: [],
+    });
+    for (const resolve of resolvers) {
+      resolve(false);
+    }
   },
 }));

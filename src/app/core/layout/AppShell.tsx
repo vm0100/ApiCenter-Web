@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import {
   Activity,
   ChevronDown,
@@ -7,26 +7,31 @@ import {
   Code2,
   FileText,
   KeyRound,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   PlugZap,
   Settings,
   SlidersHorizontal,
+  Users,
   Workflow,
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { appConfig } from '@/app/app.config';
+import { logout } from '@/app/core/auth/api';
 import { Button } from '@/app/shared/components/ui/button';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
 import { Separator } from '@/app/shared/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/app/shared/components/ui/tooltip';
 import { cn } from '@/app/shared/lib/utils';
+import { isSuperAdmin, useAuthStore } from '@/app/stores/authStore';
 
 interface NavChild {
   to: string;
   label: string;
   icon: LucideIcon;
+  superAdminOnly?: boolean;
 }
 
 interface NavGroupOrItem {
@@ -52,6 +57,7 @@ const NAV_TREE: NavGroupOrItem[] = [
       { to: '/settings/audit-logs', label: '操作日志', icon: FileText },
       { to: '/variables', label: '全局变量', icon: SlidersHorizontal },
       { to: '/api-keys', label: '客户端', icon: KeyRound },
+      { to: '/users', label: '用户与权限', icon: Users, superAdminOnly: true },
     ],
   },
 ];
@@ -59,11 +65,25 @@ const NAV_TREE: NavGroupOrItem[] = [
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
+  const user = useAuthStore((s) => s.user);
+  const clearUser = useAuthStore((s) => s.clearUser);
+  const canManageSystem = isSuperAdmin(user);
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } finally {
+      clearUser();
+      navigate('/login', { replace: true });
+    }
+  };
 
   const isInSystemGroup =
     location.pathname.startsWith('/settings') ||
     location.pathname.startsWith('/variables') ||
-    location.pathname.startsWith('/api-keys');
+    location.pathname.startsWith('/api-keys') ||
+    location.pathname.startsWith('/users');
 
   const [prevInSystemGroup, setPrevInSystemGroup] = useState(isInSystemGroup);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -163,7 +183,9 @@ export function AppShell() {
 
                     {!collapsed && isOpen && (
                       <div className="space-y-0.5 pl-4">
-                        {item.children.map((child) => {
+                        {item.children
+                          .filter((child) => !child.superAdminOnly || canManageSystem)
+                          .map((child) => {
                           const ChildIcon = child.icon;
                           return (
                             <NavLink
@@ -225,10 +247,27 @@ export function AppShell() {
           </nav>
         </ScrollArea>
 
-        {collapsed && (
-          <>
-            <Separator />
-            <div className="flex items-center justify-center py-2">
+        <Separator />
+        <div className={cn('flex flex-col gap-1 p-2', collapsed && 'items-center')}>
+          {collapsed ? (
+            <>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={handleLogout}
+                      aria-label="退出登录"
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </Button>
+                  }
+                />
+                <TooltipContent side="right">退出登录</TooltipContent>
+              </Tooltip>
               <Button
                 type="button"
                 variant="ghost"
@@ -239,9 +278,31 @@ export function AppShell() {
               >
                 <PanelLeftOpen className="h-3.5 w-3.5" />
               </Button>
-            </div>
-          </>
-        )}
+            </>
+          ) : (
+            <>
+              {user && (
+                <div className="px-2.5 py-1.5">
+                  <div className="truncate text-xs font-medium text-foreground">
+                    {user.displayName}
+                  </div>
+                  <div className="truncate text-[11px] text-muted-foreground">
+                    {user.userName} · {user.roles.join(', ')}
+                  </div>
+                </div>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => void handleLogout()}
+                className="h-8 w-full justify-start gap-2.5 px-2.5 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span className="truncate">退出登录</span>
+              </Button>
+            </>
+          )}
+        </div>
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-card">

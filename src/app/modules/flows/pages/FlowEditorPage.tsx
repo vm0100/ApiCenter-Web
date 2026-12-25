@@ -6,10 +6,12 @@ import {
   createFlow,
   createFlowDraft,
   debugFlow,
+  debugFlowStream,
   getFlowTemplate,
   publishFlow,
   updateFlowDraft,
   validateFlowDraft,
+  type DebugStreamEventFrame,
 } from '../api';
 import { toast } from '@/app/shared/lib/toast';
 import {
@@ -19,9 +21,8 @@ import {
 } from '@/app/shared/lib/connectorSchemaUtils';
 import {
   ANCHORED_TYPES,
-  combineNodePath,
   findAnyNodeInDsl,
-  getChildStepSlots,
+  getChildStepArrays,
   getSlotSteps,
   instantiateConnectorNode,
   instantiateNodeFromDescriptor,
@@ -48,18 +49,17 @@ import { useFlowEditorResources, type RightPanelMode } from '../hooks/useFlowEdi
 
 function flattenFlowNodes(dsl: FlowDetailDto['draftDsl']): FlatFlowNode[] {
   const out: FlatFlowNode[] = [
-    { id: dsl.trigger.name, name: dsl.trigger.name, type: dsl.trigger.type },
+    { id: dsl.trigger.id, name: dsl.trigger.name, type: dsl.trigger.type },
   ];
-  const walk = (nodes: FlowNode[], parentPath: string | null) => {
+  const walk = (nodes: FlowNode[]) => {
     for (const n of nodes) {
-      const nodePath = combineNodePath(parentPath, n.name);
-      out.push({ id: nodePath, name: n.name, type: n.type });
-      for (const slot of getChildStepSlots(n, nodePath)) walk(slot.steps, slot.segmentPath);
+      out.push({ id: n.id, name: n.name, type: n.type });
+      for (const list of getChildStepArrays(n)) walk(list);
     }
   };
-  walk(dsl.steps, null);
+  walk(dsl.steps);
   if (dsl.response) {
-    out.push({ id: dsl.response.name, name: dsl.response.name, type: dsl.response.type });
+    out.push({ id: dsl.response.id, name: dsl.response.name, type: dsl.response.type });
   }
   return out;
 }
@@ -78,6 +78,7 @@ export function FlowEditorPage() {
   const [activatingEdit, setActivatingEdit] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [debugging, setDebugging] = useState(false);
+  const [debugStreamEvents, setDebugStreamEvents] = useState<DebugStreamEventFrame[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [loadingTemplate, setLoadingTemplate] = useState(isNewMode);
 
@@ -96,6 +97,7 @@ export function FlowEditorPage() {
     loadingDescriptors,
     globalVars,
     connections,
+    connectorDescriptors,
     scriptModules,
     jsPackages,
     groupTree,
@@ -273,9 +275,9 @@ export function FlowEditorPage() {
       return false;
     }
 
-    const findInvalidDbDelete = (nodes: FlowNode[], parentPath: string | null = null): { nodeId: string; message: string } | null => {
+    const findInvalidDbDelete = (nodes: FlowNode[]): { nodeId: string; message: string } | null => {
       for (const node of nodes) {
-        const nodePath = combineNodePath(parentPath, node.name);
+        const nodePath = node.id;
         if (
           node.type === 'connector_invoke' &&
           node.config.mode === 'action' &&
@@ -344,8 +346,8 @@ export function FlowEditorPage() {
           }
         }
 
-        for (const slot of getChildStepSlots(node, nodePath)) {
-          const nested = findInvalidDbDelete(slot.steps, slot.segmentPath);
+        for (const list of getChildStepArrays(node)) {
+          const nested = findInvalidDbDelete(list);
           if (nested) return nested;
         }
       }
@@ -574,6 +576,7 @@ export function FlowEditorPage() {
   const handleConfirmDebug = async (payload: FlowDebugPayload) => {
     if (!store.dsl) return;
     setDebugging(true);
+    setDebugStreamEvents([]);
     try {
       let targetFlowId = id;
       if (isNewMode) {
@@ -588,11 +591,19 @@ export function FlowEditorPage() {
       }
 
       const { scheduledTime, ...debugInput } = payload;
-      const res = await debugFlow(targetFlowId!, {
+      const debugPayload = {
         draftDsl: normalizeConditionRuleConstValues(store.dsl, globalVars),
         ...(scheduledTime ? { triggerTime: scheduledTime } : {}),
         input: debugInput,
-      });
+      };
+      const isSseFlow =
+        store.dsl.trigger.type === 'api_trigger' &&
+        store.dsl.trigger.config.responseMode === 'sse';
+      const res = isSseFlow
+        ? await debugFlowStream(targetFlowId!, debugPayload, {
+            onEvent: (frame) => setDebugStreamEvents((prev) => [...prev, frame]),
+          })
+        : await debugFlow(targetFlowId!, debugPayload);
       setDebugOpen(false);
       navigate(`/executions/${res.executionId}`);
     } catch (e) {
@@ -728,6 +739,8 @@ export function FlowEditorPage() {
                 diagnosticsByNode={isEditing && !pendingTrigger ? store.diagnosticsByNode : {}}
                 draggingSource={isEditing && !pendingTrigger ? store.draggingSource : null}
                 activeInsertTarget={isEditing && !pendingTrigger ? activeInsertTarget : null}
+                connections={connections}
+                connectorDescriptors={connectorDescriptors}
                 onSelectNode={handleSelectCanvasNode}
                 onActivateInsertTarget={handleActivateInsertTarget}
                 onInsertNode={insertNodeByType}
@@ -780,6 +793,7 @@ export function FlowEditorPage() {
           loadingDescriptors={loadingDescriptors}
           globalVariables={globalVars}
           connections={connections}
+          connectorDescriptors={connectorDescriptors}
           scriptModules={scriptModules}
           jsPackages={jsPackages}
           activeInsertTarget={activeInsertTarget}
@@ -810,6 +824,7 @@ export function FlowEditorPage() {
           trigger={store.dsl.trigger}
           mode="debug"
           running={debugging}
+          streamEvents={debugStreamEvents}
           onConfirm={handleConfirmDebug}
         />
       )}

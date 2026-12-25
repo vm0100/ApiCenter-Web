@@ -43,6 +43,8 @@ import type {
   DataSchemaType,
 } from '@/app/shared/types/apicenter';
 
+import type { DebugStreamEventFrame } from '../../api';
+
 interface FlowDebugDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -50,6 +52,7 @@ interface FlowDebugDialogProps {
   initialEntryInput?: unknown;
   mode?: 'debug' | 'retry';
   running?: boolean;
+  streamEvents?: DebugStreamEventFrame[];
   onConfirm: (payload: FlowDebugPayload) => Promise<void> | void;
 }
 
@@ -90,6 +93,7 @@ function FlowDebugDialogBody({
   initialEntryInput,
   mode = 'debug',
   running = false,
+  streamEvents = [],
   onConfirm,
 }: Omit<FlowDebugDialogProps, 'open'>) {
   const [draft, setDraft] = useState<FlowDebugDraft>(() =>
@@ -842,6 +846,22 @@ function FlowDebugDialogBody({
                   )}
                 </section>
               )}
+            </div>
+          </div>
+        )}
+
+        {streamEvents.length > 0 && (
+          <div className="mx-5 mb-2 max-h-40 overflow-y-auto rounded-md border border-indigo-200 bg-indigo-50/40 p-2.5 font-mono text-[11px] text-slate-800">
+            <div className="mb-1 text-[10.5px] font-semibold text-indigo-700">
+              实时 SSE 帧输出 ({streamEvents.length})
+            </div>
+            <div className="space-y-1">
+              {streamEvents.map((ev, idx) => (
+                <div key={`${idx}_${ev.id ?? ''}`} className="rounded bg-white/80 px-2 py-1">
+                  {ev.event && <span className="mr-1.5 font-semibold text-indigo-600">[{ev.event}]</span>}
+                  <span className="break-all">{ev.data}</span>
+                </div>
+              ))}
             </div>
           </div>
         )}

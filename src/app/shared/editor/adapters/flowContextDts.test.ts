@@ -43,4 +43,26 @@ describe('buildFlowContextDts', () => {
       .map((key) => `declare const ${key}: Record<string, any>;`)
       .join('\n\n'));
   });
+
+  it('emits strongly typed readonly catch error root and omits deprecated ctx', () => {
+    const lib = buildFlowContextDts([
+      { key: 'request', label: 'request', path: 'request', dataType: 'object' },
+      { key: 'error', label: 'error', path: 'error', dataType: 'object', description: 'catch scope error' },
+      { key: 'item', label: 'item', path: 'item', dataType: 'string' },
+    ]);
+    assert.match(lib.content, /readonly code: string;/);
+    assert.match(lib.content, /readonly message: string;/);
+    assert.match(lib.content, /readonly httpStatus\?: number \| null;/);
+    assert.match(lib.content, /declare const item: string;/);
+    assert.doesNotMatch(lib.content, /declare const ctx:/);
+  });
+
+  it('deduplicates repeated roots and ignores invalid identifier keys', () => {
+    const lib = buildFlowContextDts([
+      { key: 'vars', label: 'vars', path: 'vars', dataType: 'object' },
+      { key: 'vars', label: 'dup', path: 'vars', dataType: 'string' },
+      { key: 'bad-root', label: 'bad', path: 'bad-root', dataType: 'string' },
+    ]);
+    assert.equal(lib.content, 'declare const vars: Record<string, any>;');
+  });
 });

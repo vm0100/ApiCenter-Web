@@ -41,9 +41,9 @@ function buildSampleDsl(): FlowDefinition {
       maxExecutedSteps: 500,
     },
     trigger: {
+      id: 'api_trigger_demo',
       type: 'api_trigger',
       name: 'API 入口',
-      disabled: false,
       config: {
         method: 'GET',
         path: '/demo',
@@ -54,9 +54,9 @@ function buildSampleDsl(): FlowDefinition {
     },
     steps: [],
     response: {
+      id: 'api_response_demo',
       type: 'api_response',
       name: '响应',
-      disabled: false,
       config: {
         statusCode: { sourceType: 'const', value: 200 },
         contentType: 'application/json',

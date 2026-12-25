@@ -27,7 +27,8 @@ function renderTsType(node: VariableTreeNode, indentLevel: number): string {
 
   if (node.children && node.children.length > 0) {
     const lines = node.children.map((child) => {
-      const doc = child.description ? `${childIndent}/** ${escapeJsDoc(child.description)} */\n` : '';
+      const docText = child.description || (child.label && child.label !== child.key ? child.label : '');
+      const doc = docText ? `${childIndent}/** ${escapeJsDoc(docText)} */\n` : '';
       const keyName = renderPropertyKey(child.key);
       const childType = renderTsType(child, indentLevel + 1);
       return `${doc}${childIndent}${keyName}: ${childType};`;
@@ -52,72 +53,6 @@ function renderTsType(node: VariableTreeNode, indentLevel: number): string {
   }
 }
 
-function parseStepPathSegments(path: string): string[] {
-  const segments: string[] = [];
-  let i = 0;
-  while (i < path.length) {
-    if (path[i] === '.') {
-      i += 1;
-      continue;
-    }
-    if (path[i] === '[') {
-      const close = path.indexOf(']', i + 1);
-      if (close < 0) break;
-      let inner = path.slice(i + 1, close).trim();
-      if (
-        inner.length >= 2 &&
-        ((inner[0] === "'" && inner[inner.length - 1] === "'") ||
-          (inner[0] === '"' && inner[inner.length - 1] === '"'))
-      ) {
-        inner = inner.slice(1, -1).replace(/\\(['"\\])/g, '$1');
-      }
-      segments.push(inner);
-      i = close + 1;
-      continue;
-    }
-    let next = i;
-    while (next < path.length && path[next] !== '.' && path[next] !== '[') {
-      next += 1;
-    }
-    segments.push(path.slice(i, next));
-    i = next;
-  }
-  return segments[0] === 'steps' ? segments.slice(1) : segments;
-}
-
-function buildNestedStepsRootForDts(stepsRoot: VariableTreeNode): VariableTreeNode {
-  const children: VariableTreeNode[] = [];
-  const upsert = (list: VariableTreeNode[], segments: string[], leaf: VariableTreeNode) => {
-    const [head, ...rest] = segments;
-    if (!head) return;
-    let existing = list.find((n) => n.key === head);
-    if (rest.length === 0) {
-      if (existing) {
-        const merged = [
-          ...(leaf.children ?? []),
-          ...(existing.children ?? []).filter((c) => c.key !== 'output' && c.key !== 'error'),
-        ];
-        Object.assign(existing, leaf, { children: merged });
-      } else {
-        list.push({ ...leaf, key: head });
-      }
-      return;
-    }
-    if (!existing) {
-      existing = { key: head, path: head, label: head, dataType: 'object', children: [] };
-      list.push(existing);
-    }
-    const nextList = existing.children ?? (existing.children = []);
-    upsert(nextList, rest, leaf);
-  };
-
-  for (const leaf of stepsRoot.children ?? []) {
-    const segments = parseStepPathSegments(leaf.path);
-    upsert(children, segments.length > 0 ? segments : [leaf.key], leaf);
-  }
-  return { ...stepsRoot, children };
-}
-
 export function buildFlowContextDts(variables?: VariableTreeNode[]): EditorExtraLib {
   const declarations: string[] = [];
   const declaredKeys = new Set<string>();
@@ -130,8 +65,7 @@ export function buildFlowContextDts(variables?: VariableTreeNode[]): EditorExtra
       declarations.push(`${doc}declare const error: ${CATCH_ERROR_TYPE};`);
       continue;
     }
-    const targetRoot = root.key === 'steps' ? buildNestedStepsRootForDts(root) : root;
-    declarations.push(`${doc}declare const ${targetRoot.key}: ${renderTsType(targetRoot, 0)};`);
+    declarations.push(`${doc}declare const ${root.key}: ${renderTsType(root, 0)};`);
   }
 
   if (declarations.length === 0) {

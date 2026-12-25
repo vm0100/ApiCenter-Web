@@ -16,6 +16,10 @@ import type {
   ScriptModuleDto,
   VariableTreeNode,
 } from '@/app/shared/types/apicenter';
+import {
+  buildStepDisplayMapFromVariables,
+  formatStepExpressionPreview,
+} from '@/app/shared/editor/core/stepPillDecorations';
 import { ExpressionEditorDialog } from './ExpressionEditorDialog';
 import {
   filterVariableTree,
@@ -60,11 +64,12 @@ function getConstPlaceholder(expectedType?: string): string {
   }
 }
 
-type SimpleMappingMode = 'select' | 'const' | 'script';
+type SimpleMappingMode = 'select' | 'const' | 'null' | 'script';
 
 const MODE_OPTIONS: Array<{ value: SimpleMappingMode; label: string }> = [
   { value: 'select', label: '动态' },
   { value: 'const', label: '固定' },
+  { value: 'null', label: '置空' },
   { value: 'script', label: '表达式' },
 ];
 
@@ -100,6 +105,7 @@ export function MappingValueField({
   }, [pickerOpen]);
 
   const filteredTree = useMemo(() => filterVariableTree(variables, search), [variables, search]);
+  const stepDisplayMap = useMemo(() => buildStepDisplayMapFromVariables(variables), [variables]);
   const selectedTrail = useMemo(
     () =>
       value.sourceType === 'select' && value.path
@@ -119,6 +125,9 @@ export function MappingValueField({
       case 'const':
         setConstDraft({ text: '', parsed: '' });
         onChange({ sourceType: 'const', value: '' });
+        break;
+      case 'null':
+        onChange({ sourceType: 'const', value: null });
         break;
       case 'select':
         onChange({ sourceType: 'select', path: '' });
@@ -147,9 +156,13 @@ export function MappingValueField({
   };
 
   const activeMode: SimpleMappingMode =
-    value.sourceType === 'select' || value.sourceType === 'const' || value.sourceType === 'script'
-      ? value.sourceType
-      : 'script';
+    value.sourceType === 'const'
+      ? value.value === null
+        ? 'null'
+        : 'const'
+      : value.sourceType === 'select' || value.sourceType === 'script'
+        ? value.sourceType
+        : 'script';
   const controlSize = compact ? 'sm' : 'default';
 
   const currentScriptExpression =
@@ -193,6 +206,17 @@ export function MappingValueField({
           />
         )}
 
+        {activeMode === 'null' && (
+          <div
+            className={cn(
+              'flex min-w-0 flex-1 items-center rounded-none rounded-r-[5px] bg-muted/30 font-mono text-muted-foreground',
+              controlSize === 'sm' ? 'h-[26px] px-2 text-[11px]' : 'h-[30px] px-2.5 text-xs',
+            )}
+          >
+            NULL
+          </div>
+        )}
+
         {activeMode === 'select' && value.sourceType === 'select' && (
           <button
             type="button"
@@ -220,7 +244,7 @@ export function MappingValueField({
             type="button"
             disabled={disabled}
             onClick={() => setExprDialogOpen(true)}
-            title={currentScriptExpression || '点击编辑 JavaScript 表达式'}
+            title={currentScriptExpression || '点击编辑 JavaScript 函数体（须 return 返回结果）'}
             className={cn(
               'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-none rounded-r-[5px] bg-transparent text-left transition-colors hover:bg-muted/30 focus-visible:outline-none',
               controlSize === 'sm' ? 'h-[26px] px-2 text-[11px]' : 'h-[30px] px-2.5 text-xs',
@@ -228,7 +252,7 @@ export function MappingValueField({
           >
             {currentScriptExpression.trim() ? (
               <span className="truncate font-mono text-indigo-700">
-                {currentScriptExpression.replace(/\s+/g, ' ')}
+                {formatStepExpressionPreview(currentScriptExpression, stepDisplayMap).replace(/\s+/g, ' ')}
               </span>
             ) : (
               <span className="truncate text-muted-foreground">点击打开表达式编辑器...</span>
@@ -320,6 +344,7 @@ interface ParamMappingEditorProps {
   depth?: number;
   layout?: 'vertical' | 'horizontal';
   expectedType?: string;
+  disabled?: boolean;
 }
 
 export function ParamMappingEditor({
@@ -334,6 +359,7 @@ export function ParamMappingEditor({
   depth = 0,
   layout = 'vertical',
   expectedType,
+  disabled = false,
 }: ParamMappingEditorProps) {
   const [newPropKey, setNewPropKey] = useState('');
 
@@ -377,6 +403,7 @@ export function ParamMappingEditor({
                     compact
                     depth={depth + 1}
                     layout="horizontal"
+                    disabled={disabled}
                   />
                 </div>
               </div>
@@ -404,17 +431,38 @@ export function ParamMappingEditor({
                   compact
                   depth={depth + 1}
                   layout={layout}
+                  disabled={disabled}
                 />
               </div>
             ),
           )}
-          <div className="flex items-center gap-1.5 pt-1">
-            <Input
-              size="sm"
-              value={newPropKey}
-              onChange={(e) => setNewPropKey(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && newPropKey.trim()) {
+          {!disabled && (
+            <div className="flex items-center gap-1.5 pt-1">
+              <Input
+                size="sm"
+                value={newPropKey}
+                onChange={(e) => setNewPropKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && newPropKey.trim()) {
+                    onChange({
+                      sourceType: 'object',
+                      properties: {
+                        ...value.properties,
+                        [newPropKey.trim()]: { sourceType: 'select', path: '' },
+                      },
+                    });
+                    setNewPropKey('');
+                  }
+                }}
+                placeholder="新增字段名，回车添加"
+                className="min-w-0 flex-1 font-mono"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (!newPropKey.trim()) return;
                   onChange({
                     sourceType: 'object',
                     properties: {
@@ -423,31 +471,13 @@ export function ParamMappingEditor({
                     },
                   });
                   setNewPropKey('');
-                }
-              }}
-              placeholder="新增字段名，回车添加"
-              className="min-w-0 flex-1 font-mono"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                if (!newPropKey.trim()) return;
-                onChange({
-                  sourceType: 'object',
-                  properties: {
-                    ...value.properties,
-                    [newPropKey.trim()]: { sourceType: 'select', path: '' },
-                  },
-                });
-                setNewPropKey('');
-              }}
-            >
-              <Plus className="h-3 w-3" />
-              添加
-            </Button>
-          </div>
+                }}
+              >
+                <Plus className="h-3 w-3" />
+                添加
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -468,6 +498,7 @@ export function ParamMappingEditor({
             jsPackages={jsPackages}
             label={label}
             compact={compact}
+            disabled={disabled}
             expectedType={expectedType}
           />
         </div>
@@ -488,6 +519,7 @@ export function ParamMappingEditor({
         jsPackages={jsPackages}
         label={label}
         compact={compact}
+        disabled={disabled}
         expectedType={expectedType}
       />
     </div>

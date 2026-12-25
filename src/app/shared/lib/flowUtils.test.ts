@@ -13,6 +13,7 @@ import {
   findFlowGroupPath,
   findNodeLocation,
   flattenFlowGroups,
+  generateDefaultNodeName,
   getSubtreeFlowCount,
   getVarDeclareSchema,
   indexRecordsByScope,
@@ -32,7 +33,9 @@ import type {
   ExecutionNodeRecordDto,
   FlowDefinition,
   FlowNode,
+  FlowNodeType,
 } from '../types/apicenter.ts';
+import { getNodeVisual } from '../../modules/flows/components/canvas/nodeVisuals.ts';
 import { createInitialStore } from '../../../../server/store.ts';
 import { useFlowEditorStore } from '../../stores/flowEditorStore.ts';
 
@@ -54,6 +57,7 @@ function buildMinimalFlow(): FlowDefinition {
       maxExecutedSteps: 2000,
     },
     trigger: {
+      id: 'trigger_test',
       name: 'API 请求',
       type: 'api_trigger',
       config: {
@@ -66,6 +70,7 @@ function buildMinimalFlow(): FlowDefinition {
     },
     steps: [
       {
+        id: 'var_init',
         name: '用户信息初始化',
         type: 'var_declare',
         config: {
@@ -96,6 +101,7 @@ function buildMinimalFlow(): FlowDefinition {
         },
       },
       {
+        id: 'set_var',
         name: '设置变量',
         type: 'var_assign',
         config: {
@@ -122,6 +128,7 @@ describe('flowUtils variable schema propagation', () => {
       },
     };
     flow.steps[1] = {
+      id: 'foreach_orders',
       name: '遍历订单',
       type: 'foreach',
       config: {
@@ -132,7 +139,7 @@ describe('flowUtils variable schema propagation', () => {
         steps: [assign],
       },
     };
-    const roots = collectAvailableVariables(flow, '遍历订单/设置变量', []);
+    const roots = collectAvailableVariables(flow, assign.id, []);
     const vars = roots.find((root) => root.key === 'vars');
     const item = vars?.children?.find((child) => child.key === 'orders')?.itemNode;
     assert.equal(item?.dataType, 'object');
@@ -153,8 +160,8 @@ describe('flowUtils variable schema propagation', () => {
     assert.ok(assignDesc);
     const declareNode = instantiateNodeFromDescriptor(declareDesc, flow);
     const assignNode = instantiateNodeFromDescriptor(assignDesc, flow);
-    assert.equal(declareNode.name, '创建变量');
-    assert.equal(assignNode.name, '设置变量_2');
+    assert.equal(declareNode.name, '创建变量1');
+    assert.equal(assignNode.name, '设置变量1');
     assert.equal(declareNode.type, 'var_declare');
     assert.deepEqual(declareNode.config.schema, { type: 'object', properties: {} });
   });
@@ -176,7 +183,7 @@ describe('flowUtils variable schema propagation', () => {
     const node = instantiateConnectorNode(descriptor, flow, connection);
 
     assert.equal(node.type, 'connector_invoke');
-    assert.equal(node.name, '共享缓存集群 (Redis)');
+    assert.equal(node.name, '共享缓存集群 (Redis)1');
     assert.deepEqual(node.config, {
       mode: 'action',
       connectionCode: 'shared_redis',
@@ -188,7 +195,7 @@ describe('flowUtils variable schema propagation', () => {
 
   it('propagates object-based var_declare properties to vars downstream without duplicating in steps', () => {
     const flow = buildMinimalFlow();
-    const varsTree = collectAvailableVariables(flow, '设置变量', []);
+    const varsTree = collectAvailableVariables(flow, 'set_var', []);
     const varsGroup = varsTree.find((g) => g.key === 'vars');
     const stepsGroup = varsTree.find((g) => g.key === 'steps');
     assert.ok(varsGroup);
@@ -217,6 +224,7 @@ describe('flowUtils variable schema propagation', () => {
 
   it('normalizes var_declare object schema without legacy items fallback', () => {
     const schema = getVarDeclareSchema({
+      id: 'var_schema',
       name: '对象变量节点',
       type: 'var_declare',
       config: {
@@ -261,7 +269,7 @@ describe('flowUtils variable schema propagation', () => {
         {
           seqNo: 1,
           parentSeqNo: null,
-          nodeId: 'API 请求',
+          nodeId: 'trigger_test',
           nodeType: 'api_trigger',
           nodeName: 'API 请求',
           scopePath: 'root',
@@ -280,7 +288,7 @@ describe('flowUtils variable schema propagation', () => {
         {
           seqNo: 2,
           parentSeqNo: null,
-          nodeId: '用户信息初始化',
+          nodeId: 'var_init',
           nodeType: 'var_declare',
           nodeName: '用户信息初始化',
           scopePath: 'root',
@@ -299,19 +307,20 @@ describe('flowUtils variable schema propagation', () => {
       ],
     };
     const index = indexRecordsByScope(detail.nodes);
-    assert.deepEqual(index.get('root::API 请求')?.map((r) => r.nodeId), ['API 请求']);
-    assert.deepEqual(index.get('root::用户信息初始化')?.map((r) => r.nodeId), ['用户信息初始化']);
+    assert.deepEqual(index.get('root::trigger_test')?.map((r) => r.nodeId), ['trigger_test']);
+    assert.deepEqual(index.get('root::var_init')?.map((r) => r.nodeId), ['var_init']);
     const projected = projectReplayNodes(detail, index, {});
-    assert.equal(projected.get('API 请求')?.status, 'succeeded');
-    assert.equal(projected.get('API 请求')?.scopePath, 'root/API 请求');
-    assert.equal(projected.get('用户信息初始化')?.status, 'succeeded');
-    assert.equal(projected.get('设置变量')?.status, 'skipped');
+    assert.equal(projected.get('trigger_test')?.status, 'succeeded');
+    assert.equal(projected.get('trigger_test')?.scopePath, 'root/trigger_test');
+    assert.equal(projected.get('var_init')?.status, 'succeeded');
+    assert.equal(projected.get('set_var')?.status, 'skipped');
   });
 
-  it('builds nested full-path steps and renders nested TypeScript declarations for nested containers', () => {
+  it('builds flat steps paths and renders TypeScript declarations keyed by node id for nested containers', () => {
     const flow = buildMinimalFlow();
     flow.steps = [
       {
+        id: 'if_main',
         name: '判断',
         type: 'condition',
         config: {
@@ -324,6 +333,7 @@ describe('flowUtils variable schema propagation', () => {
               rules: [],
               steps: [
                 {
+                  id: 'connect_child',
                   name: '子步骤',
                   type: 'connector_invoke',
                   config: {
@@ -339,6 +349,7 @@ describe('flowUtils variable schema propagation', () => {
                   },
                 },
                 {
+                  id: 'set_follow',
                   name: '后续步骤',
                   type: 'var_assign',
                   config: { assignments: [] },
@@ -350,22 +361,20 @@ describe('flowUtils variable schema propagation', () => {
       },
     ];
 
-    const roots = collectAvailableVariables(flow, '判断/高额/后续步骤', []);
+    const roots = collectAvailableVariables(flow, 'set_follow', []);
     const steps = roots.find((root) => root.key === 'steps');
-    assert.equal(steps?.children?.some((child) => child.key === '判断'), false);
-    const sub = steps?.children?.find((child) => child.key === '子步骤');
+    assert.equal(steps?.children?.some((child) => child.key === 'if_main'), false);
+    const sub = steps?.children?.find((child) => child.key === 'connect_child');
     const output = sub?.children?.find((child) => child.key === 'output');
-    assert.equal(output?.path, "steps['判断']['高额']['子步骤'].output");
+    assert.equal(output?.path, 'steps.connect_child.output');
     assert.equal(
       output?.children?.[0]?.path,
-      "steps['判断']['高额']['子步骤'].output.amount",
+      'steps.connect_child.output.amount',
     );
 
     const lib = buildFlowContextDts(roots);
     assert.match(lib.content, /declare const steps: \{/);
-    assert.match(lib.content, /"判断": \{/);
-    assert.match(lib.content, /"高额": \{/);
-    assert.match(lib.content, /"子步骤": \{/);
+    assert.match(lib.content, /connect_child: \{/);
     assert.match(lib.content, /output: \{\n\s+amount: number;\n\s+\};/);
   });
 
@@ -373,12 +382,14 @@ describe('flowUtils variable schema propagation', () => {
     const flow = buildMinimalFlow();
     flow.steps = [
       {
+        id: 'try_main',
         name: '捕获',
         type: 'try_catch',
         config: {
           trySteps: [],
           catchSteps: [
             {
+              id: 'set_error',
               name: '记录异常',
               type: 'var_assign',
               config: { assignments: [] },
@@ -387,7 +398,7 @@ describe('flowUtils variable schema propagation', () => {
         },
       },
     ];
-    const roots = collectAvailableVariables(flow, '捕获/catch/记录异常', []);
+    const roots = collectAvailableVariables(flow, 'set_error', []);
     const errorGroup = roots.find((root) => root.key === 'error');
     assert.ok(errorGroup);
     assert.equal(errorGroup.path, 'error');
@@ -531,11 +542,11 @@ describe('flowUtils variable schema propagation', () => {
 
   it('groups assignable variables by declaring var_declare node region', () => {
     const flow = buildMinimalFlow();
-    const varsTree = collectAvailableVariables(flow, '设置变量', []);
+    const varsTree = collectAvailableVariables(flow, 'set_var', []);
     const grouped = buildAssignableVariableTree(varsTree, flow);
     assert.equal(grouped.length, 1);
     assert.equal(grouped[0].label, '用户信息初始化');
-    assert.equal(grouped[0].path, '__group__:用户信息初始化');
+    assert.equal(grouped[0].path, '__group__:var_init');
     assert.equal(grouped[0].children?.length, 2);
     assert.equal(grouped[0].children?.[0].path, 'vars.userProfile');
   });
@@ -550,10 +561,10 @@ describe('flowUtils variable schema propagation', () => {
       {
         seqNo: 1,
         parentSeqNo: null,
-        nodeId: '遍历订单',
+        nodeId: 'foreach_orders',
         nodeName: '遍历',
         nodeType: 'foreach',
-        scopePath: 'root/遍历订单',
+        scopePath: 'root',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -569,10 +580,10 @@ describe('flowUtils variable schema propagation', () => {
       {
         seqNo: 2,
         parentSeqNo: 1,
-        nodeId: '遍历订单/调用下游',
+        nodeId: 'connect_downstream',
         nodeName: '调用下游',
         nodeType: 'connector_invoke',
-        scopePath: 'root/遍历订单[3]/调用下游',
+        scopePath: 'root/foreach_orders[3]/connect_downstream',
         iterationIndex: 3,
         attempt: 1,
         status: 'failed',
@@ -587,21 +598,21 @@ describe('flowUtils variable schema propagation', () => {
       },
     ]);
     assert.deepEqual(focus, {
-      scopePath: 'root/遍历订单[3]/调用下游',
-      nodeId: '遍历订单/调用下游',
-      iterations: { 遍历订单: 3 },
+      scopePath: 'root/foreach_orders[3]/connect_downstream',
+      nodeId: 'connect_downstream',
+      iterations: { foreach_orders: 3 },
     });
   });
 
-  it('extracts loop iteration counts for loop names and full paths', () => {
+  it('extracts loop iteration counts by loop node id from id-based scopePath', () => {
     const nodes: ExecutionNodeRecordDto[] = [
       {
         seqNo: 1,
         parentSeqNo: null,
-        nodeId: '判断/高额/遍历订单',
+        nodeId: 'foreach_orders',
         nodeName: '遍历订单',
         nodeType: 'foreach',
-        scopePath: 'root/判断[高额]',
+        scopePath: 'root/if_main[branch_high]',
         iterationIndex: null,
         attempt: 1,
         status: 'succeeded',
@@ -617,10 +628,10 @@ describe('flowUtils variable schema propagation', () => {
       {
         seqNo: 2,
         parentSeqNo: 1,
-        nodeId: '判断/高额/遍历订单/子步骤',
+        nodeId: 'step_child',
         nodeName: '子步骤',
         nodeType: 'connector_invoke',
-        scopePath: 'root/判断[高额]/遍历订单[0]',
+        scopePath: 'root/if_main[branch_high]/foreach_orders[0]',
         iterationIndex: 0,
         attempt: 1,
         status: 'succeeded',
@@ -636,10 +647,10 @@ describe('flowUtils variable schema propagation', () => {
       {
         seqNo: 3,
         parentSeqNo: 1,
-        nodeId: '判断/高额/遍历订单/子步骤',
+        nodeId: 'step_child',
         nodeName: '子步骤',
         nodeType: 'connector_invoke',
-        scopePath: 'root/判断[高额]/遍历订单[2]',
+        scopePath: 'root/if_main[branch_high]/foreach_orders[2]',
         iterationIndex: 2,
         attempt: 1,
         status: 'succeeded',
@@ -653,13 +664,13 @@ describe('flowUtils variable schema propagation', () => {
         error: null,
       },
     ];
-    assert.deepEqual(extractLoopIterationCounts(nodes, '遍历订单'), [0, 2]);
-    assert.deepEqual(extractLoopIterationCounts(nodes, '判断/高额/遍历订单'), [0, 2]);
+    assert.deepEqual(extractLoopIterationCounts(nodes, 'foreach_orders'), [0, 2]);
+    assert.deepEqual(extractLoopIterationCounts(nodes, '遍历订单'), []);
   });
 
-  it('instantiates all 16 descriptor node types cleanly with isolated config objects', () => {
+  it('instantiates all 18 descriptor node types cleanly with isolated config objects', () => {
     const store = createInitialStore();
-    assert.equal(store.nodeDescriptors.length, 16);
+    assert.equal(store.nodeDescriptors.length, 18);
     const apiFlow = buildMinimalFlow();
     const cronFlow = { ...buildMinimalFlow(), triggerType: 'cron' as const };
 
@@ -719,9 +730,10 @@ describe('flowUtils variable schema propagation', () => {
   it('infers foreach item dataType from const arrays for condition right-hand coercion', () => {
     const inspectItem = (value: unknown[]) => {
       const flow = buildMinimalFlow();
-      const targetStep = makeStep('条件目标');
+      const targetStep = makeStep('条件目标', 'step_target');
       flow.steps = [
         {
+          id: 'foreach_infer',
           name: '遍历循环',
           type: 'foreach',
           config: {
@@ -733,7 +745,7 @@ describe('flowUtils variable schema propagation', () => {
           },
         },
       ];
-      const roots = collectAvailableVariables(flow, '遍历循环/条件目标', []);
+      const roots = collectAvailableVariables(flow, targetStep.id, []);
       return {
         item: roots.find((r) => r.key === 'item'),
         index: roots.find((r) => r.key === 'index'),
@@ -787,6 +799,7 @@ describe('flowUtils variable schema propagation', () => {
     const flow = buildMinimalFlow();
     flow.steps = [
       {
+        id: 'foreach_const',
         name: '遍历循环',
         type: 'foreach',
         config: {
@@ -795,6 +808,7 @@ describe('flowUtils variable schema propagation', () => {
           indexAlias: 'index',
           steps: [
             {
+              id: 'if_rule',
               name: '条件分支',
               type: 'condition',
               config: {
@@ -851,6 +865,7 @@ describe('flowUtils variable schema propagation', () => {
     const flow = buildMinimalFlow();
     flow.steps.push(
       {
+        id: 'while_poll',
         name: '轮询条件',
         type: 'while',
         config: {
@@ -864,21 +879,21 @@ describe('flowUtils variable schema propagation', () => {
             },
           ],
           steps: [
-            { name: '循环体赋值', type: 'var_assign', config: { assignments: [] } },
-            { name: '跳出', type: 'loop_break', config: {} },
+            { id: 'set_loop', name: '循环体赋值', type: 'var_assign', config: { assignments: [] } },
+            { id: 'break_loop', name: '跳出', type: 'loop_break', config: {} },
           ],
         },
       },
-      makeStep('后续步骤'),
+      makeStep('后续步骤', 'step_after'),
     );
 
-    assert.deepEqual(findNodeLocation(flow, '轮询条件/循环体赋值'), {
-      parentNodeId: '轮询条件',
+    assert.deepEqual(findNodeLocation(flow, 'set_loop'), {
+      parentNodeId: 'while_poll',
       slot: 'steps',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '轮询条件/跳出'), {
-      parentNodeId: '轮询条件',
+    assert.deepEqual(findNodeLocation(flow, 'break_loop'), {
+      parentNodeId: 'while_poll',
       slot: 'steps',
       index: 1,
     });
@@ -889,14 +904,14 @@ describe('flowUtils variable schema propagation', () => {
     assert.equal(summarizeNodeSubtitle(whileNode), '');
     assert.equal(summarizeNodeSubtitle(breakNode), '');
 
-    const afterVars = collectAvailableVariables(flow, '后续步骤', []);
+    const afterVars = collectAvailableVariables(flow, 'step_after', []);
     const stepsGroup = afterVars.find((r) => r.key === 'steps');
     const whileOutput = stepsGroup?.children
-      ?.find((c) => c.key === '轮询条件')
+      ?.find((c) => c.key === 'while_poll')
       ?.children?.find((c) => c.key === 'output');
     assert.equal(whileOutput?.children?.find((c) => c.key === 'iterations')?.dataType, 'integer');
 
-    const innerVars = collectAvailableVariables(flow, '轮询条件/跳出', []);
+    const innerVars = collectAvailableVariables(flow, 'break_loop', []);
     assert.ok(innerVars.find((r) => r.key === 'vars')?.children?.find((c) => c.key === 'retryCount'));
 
     const normalized = normalizeConditionRuleConstValues(flow, []);
@@ -909,16 +924,18 @@ describe('flowUtils variable schema propagation', () => {
   });
 });
 
-function makeStep(name: string): FlowNode {
+function makeStep(name: string, id: string): FlowNode {
   return {
+    id,
     name,
     type: 'var_assign',
     config: { assignments: [] },
   };
 }
 
-function makeForeach(name: string, steps: FlowNode[]): FlowNode {
+function makeForeach(name: string, id: string, steps: FlowNode[]): FlowNode {
   return {
+    id,
     name,
     type: 'foreach',
     config: {
@@ -930,8 +947,9 @@ function makeForeach(name: string, steps: FlowNode[]): FlowNode {
   };
 }
 
-function makeDbTransaction(name: string, steps: FlowNode[] = []): FlowNode {
+function makeDbTransaction(name: string, id: string, steps: FlowNode[] = []): FlowNode {
   return {
+    id,
     name,
     type: 'db_transaction',
     config: { connectionCode: 'test_conn', steps },
@@ -940,9 +958,11 @@ function makeDbTransaction(name: string, steps: FlowNode[] = []): FlowNode {
 
 function makeCondition(
   name: string,
+  id: string,
   branches: Array<{ id: string; label: string; steps: FlowNode[] }>,
 ): FlowNode {
   return {
+    id,
     name,
     type: 'condition',
     config: {
@@ -959,9 +979,11 @@ function makeCondition(
 
 function makeParallel(
   name: string,
+  id: string,
   branches: Array<{ id: string; name: string; steps: FlowNode[] }>,
 ): FlowNode {
   return {
+    id,
     name,
     type: 'parallel',
     config: {
@@ -975,8 +997,14 @@ function makeParallel(
   };
 }
 
-function makeTryCatch(name: string, trySteps: FlowNode[], catchSteps: FlowNode[]): FlowNode {
+function makeTryCatch(
+  name: string,
+  id: string,
+  trySteps: FlowNode[],
+  catchSteps: FlowNode[],
+): FlowNode {
   return {
+    id,
     name,
     type: 'try_catch',
     config: { trySteps, catchSteps },
@@ -992,89 +1020,100 @@ function flowWithSteps(steps: FlowNode[]): FlowDefinition {
 describe('flowUtils findNodeLocation', () => {
   it('locates root, foreach, db_transaction, condition/parallel branches and try_catch slots', () => {
     const flow = flowWithSteps([
-      makeStep('根步骤'),
-      makeCondition('条件节点', [
-        { id: 'high', label: '高额', steps: [makeStep('条件内步骤')] },
-        { id: 'low', label: '低额', steps: [makeStep('低额步骤')] },
+      makeStep('根步骤', 'step_root'),
+      makeCondition('条件节点', 'if_main', [
+        { id: 'high', label: '高额', steps: [makeStep('条件内步骤', 'step_high_child')] },
+        { id: 'low', label: '低额', steps: [makeStep('低额步骤', 'step_low_child')] },
       ]),
-      makeForeach('遍历节点', [makeStep('遍历内步骤')]),
-      makeDbTransaction('事务节点', [makeStep('事务内步骤')]),
-      makeParallel('并行节点', [{ id: 'p1', name: '分支甲', steps: [makeStep('并行内步骤')] }]),
-      makeTryCatch('异常处理', [makeStep('尝试步骤')], [makeStep('捕获步骤')]),
+      makeForeach('遍历节点', 'foreach_main', [makeStep('遍历内步骤', 'step_foreach_child')]),
+      makeDbTransaction('事务节点', 'tx_main', [makeStep('事务内步骤', 'step_tx_child')]),
+      makeParallel('并行节点', 'parallel_main', [
+        { id: 'p1', name: '分支甲', steps: [makeStep('并行内步骤', 'step_parallel_child')] },
+      ]),
+      makeTryCatch(
+        '异常处理',
+        'try_main',
+        [makeStep('尝试步骤', 'step_try_child')],
+        [makeStep('捕获步骤', 'step_catch_child')],
+      ),
     ]);
 
-    assert.deepEqual(findNodeLocation(flow, '根步骤'), {
+    assert.deepEqual(findNodeLocation(flow, 'step_root'), {
       parentNodeId: 'root',
       slot: 'root',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '遍历节点'), {
+    assert.deepEqual(findNodeLocation(flow, 'foreach_main'), {
       parentNodeId: 'root',
       slot: 'root',
       index: 2,
     });
-    assert.deepEqual(findNodeLocation(flow, '遍历节点/遍历内步骤'), {
-      parentNodeId: '遍历节点',
+    assert.deepEqual(findNodeLocation(flow, 'step_foreach_child'), {
+      parentNodeId: 'foreach_main',
       slot: 'steps',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '事务节点/事务内步骤'), {
-      parentNodeId: '事务节点',
+    assert.deepEqual(findNodeLocation(flow, 'step_tx_child'), {
+      parentNodeId: 'tx_main',
       slot: 'steps',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '条件节点/高额/条件内步骤'), {
-      parentNodeId: '条件节点',
+    assert.deepEqual(findNodeLocation(flow, 'step_high_child'), {
+      parentNodeId: 'if_main',
       slot: 'branch:high',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '条件节点/低额/低额步骤'), {
-      parentNodeId: '条件节点',
+    assert.deepEqual(findNodeLocation(flow, 'step_low_child'), {
+      parentNodeId: 'if_main',
       slot: 'branch:low',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '并行节点/分支甲/并行内步骤'), {
-      parentNodeId: '并行节点',
+    assert.deepEqual(findNodeLocation(flow, 'step_parallel_child'), {
+      parentNodeId: 'parallel_main',
       slot: 'branch:p1',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '异常处理/try/尝试步骤'), {
-      parentNodeId: '异常处理',
+    assert.deepEqual(findNodeLocation(flow, 'step_try_child'), {
+      parentNodeId: 'try_main',
       slot: 'try',
       index: 0,
     });
-    assert.deepEqual(findNodeLocation(flow, '异常处理/catch/捕获步骤'), {
-      parentNodeId: '异常处理',
+    assert.deepEqual(findNodeLocation(flow, 'step_catch_child'), {
+      parentNodeId: 'try_main',
       slot: 'catch',
       index: 0,
     });
-    assert.equal(findNodeLocation(flow, '不存在'), null);
+    assert.equal(findNodeLocation(flow, 'missing_node'), null);
   });
 });
 
 describe('flowUtils canDropNode', () => {
   it('allows same-slot move up and down but rejects unchanged positions', () => {
-    const flow = flowWithSteps([makeStep('A'), makeStep('B'), makeStep('C')]);
+    const flow = flowWithSteps([
+      makeStep('A', 'step_a'),
+      makeStep('B', 'step_b'),
+      makeStep('C', 'step_c'),
+    ]);
 
     assert.deepEqual(
-      canDropNode(flow, { kind: 'canvas', nodeId: 'C' }, { parentNodeId: 'root', slot: 'root', index: 0 }),
+      canDropNode(flow, { kind: 'canvas', nodeId: 'step_c' }, { parentNodeId: 'root', slot: 'root', index: 0 }),
       { allowed: true },
     );
     assert.deepEqual(
-      canDropNode(flow, { kind: 'canvas', nodeId: 'A' }, { parentNodeId: 'root', slot: 'root', index: 3 }),
+      canDropNode(flow, { kind: 'canvas', nodeId: 'step_a' }, { parentNodeId: 'root', slot: 'root', index: 3 }),
       { allowed: true },
     );
 
     const sameIndex = canDropNode(
       flow,
-      { kind: 'canvas', nodeId: 'B' },
+      { kind: 'canvas', nodeId: 'step_b' },
       { parentNodeId: 'root', slot: 'root', index: 1 },
     );
     assert.deepEqual(sameIndex, { allowed: false, reason: '目标位置未变化' });
 
     const nextIndex = canDropNode(
       flow,
-      { kind: 'canvas', nodeId: 'B' },
+      { kind: 'canvas', nodeId: 'step_b' },
       { parentNodeId: 'root', slot: 'root', index: 2 },
     );
     assert.deepEqual(nextIndex, { allowed: false, reason: '目标位置未变化' });
@@ -1082,47 +1121,54 @@ describe('flowUtils canDropNode', () => {
 
   it('allows moving an inner container out to root and a root node into a container', () => {
     const innerFlow = flowWithSteps([
-      makeForeach('外层容器', [makeCondition('内层条件', [{ id: 'b1', label: '分支一', steps: [] }])]),
+      makeForeach('外层容器', 'foreach_outer', [
+        makeCondition('内层条件', 'if_inner', [{ id: 'b1', label: '分支一', steps: [] }]),
+      ]),
     ]);
     assert.deepEqual(
       canDropNode(
         innerFlow,
-        { kind: 'canvas', nodeId: '外层容器/内层条件' },
+        { kind: 'canvas', nodeId: 'if_inner' },
         { parentNodeId: 'root', slot: 'root', index: 0 },
       ),
       { allowed: true },
     );
 
-    const rootFlow = flowWithSteps([makeStep('根步骤'), makeForeach('遍历节点', [])]);
+    const rootFlow = flowWithSteps([
+      makeStep('根步骤', 'step_root'),
+      makeForeach('遍历节点', 'foreach_main', []),
+    ]);
     assert.deepEqual(
       canDropNode(
         rootFlow,
-        { kind: 'canvas', nodeId: '根步骤' },
-        { parentNodeId: '遍历节点', slot: 'steps', index: 0 },
+        { kind: 'canvas', nodeId: 'step_root' },
+        { parentNodeId: 'foreach_main', slot: 'steps', index: 0 },
       ),
       { allowed: true },
     );
   });
 
   it('rejects dragging a container into itself or its descendant container', () => {
-    const selfFlow = flowWithSteps([makeForeach('容器', [makeStep('子步骤')])]);
+    const selfFlow = flowWithSteps([
+      makeForeach('容器', 'foreach_self', [makeStep('子步骤', 'step_child')]),
+    ]);
     assert.deepEqual(
       canDropNode(
         selfFlow,
-        { kind: 'canvas', nodeId: '容器' },
-        { parentNodeId: '容器', slot: 'steps', index: 0 },
+        { kind: 'canvas', nodeId: 'foreach_self' },
+        { parentNodeId: 'foreach_self', slot: 'steps', index: 0 },
       ),
       { allowed: false, reason: '不能将容器节点拖入自身或其子节点内' },
     );
 
     const descendantFlow = flowWithSteps([
-      makeForeach('外层', [makeForeach('内层', [])]),
+      makeForeach('外层', 'foreach_outer', [makeForeach('内层', 'foreach_inner', [])]),
     ]);
     assert.deepEqual(
       canDropNode(
         descendantFlow,
-        { kind: 'canvas', nodeId: '外层' },
-        { parentNodeId: '外层/内层', slot: 'steps', index: 0 },
+        { kind: 'canvas', nodeId: 'foreach_outer' },
+        { parentNodeId: 'foreach_inner', slot: 'steps', index: 0 },
       ),
       { allowed: false, reason: '不能将容器节点拖入自身或其子节点内' },
     );
@@ -1130,46 +1176,53 @@ describe('flowUtils canDropNode', () => {
 
   it('rejects parallel and containers carrying parallel inside db_transaction', () => {
     const parallelFlow = flowWithSteps([
-      makeDbTransaction('事务', []),
-      makeParallel('并行', [{ id: 'p1', name: '分支甲', steps: [] }]),
+      makeDbTransaction('事务', 'tx_main', []),
+      makeParallel('并行', 'parallel_main', [{ id: 'p1', name: '分支甲', steps: [] }]),
     ]);
     assert.deepEqual(
       canDropNode(
         parallelFlow,
-        { kind: 'canvas', nodeId: '并行' },
-        { parentNodeId: '事务', slot: 'steps', index: 0 },
+        { kind: 'canvas', nodeId: 'parallel_main' },
+        { parentNodeId: 'tx_main', slot: 'steps', index: 0 },
       ),
       { allowed: false, reason: '数据库事务容器内禁止嵌套并行分支（parallel）' },
     );
 
     const nestedParallelFlow = flowWithSteps([
-      makeDbTransaction('事务', []),
-      makeForeach('外层容器', [makeParallel('内层并行', [{ id: 'p1', name: '分支甲', steps: [] }])]),
+      makeDbTransaction('事务', 'tx_main', []),
+      makeForeach('外层容器', 'foreach_outer', [
+        makeParallel('内层并行', 'parallel_inner', [{ id: 'p1', name: '分支甲', steps: [] }]),
+      ]),
     ]);
     assert.deepEqual(
       canDropNode(
         nestedParallelFlow,
-        { kind: 'canvas', nodeId: '外层容器' },
-        { parentNodeId: '事务', slot: 'steps', index: 0 },
+        { kind: 'canvas', nodeId: 'foreach_outer' },
+        { parentNodeId: 'tx_main', slot: 'steps', index: 0 },
       ),
       { allowed: false, reason: '数据库事务容器内禁止嵌套并行分支（parallel）' },
     );
   });
 
   it('rejects moves exceeding maxNestingDepth and anchored nodes', () => {
-    const depthFlow = flowWithSteps([makeForeach('容器', []), makeForeach('移动容器', [])]);
+    const depthFlow = flowWithSteps([
+      makeForeach('容器', 'foreach_container', []),
+      makeForeach('移动容器', 'foreach_moving', []),
+    ]);
     depthFlow.settings.maxNestingDepth = 2;
     assert.deepEqual(
       canDropNode(
         depthFlow,
-        { kind: 'canvas', nodeId: '移动容器' },
-        { parentNodeId: '容器', slot: 'steps', index: 0 },
+        { kind: 'canvas', nodeId: 'foreach_moving' },
+        { parentNodeId: 'foreach_container', slot: 'steps', index: 0 },
       ),
       { allowed: false, reason: '超过最大嵌套深度（2 层）' },
     );
 
-    const anchoredFlow = flowWithSteps([makeStep('普通步骤')]);
+    const anchoredFlow = flowWithSteps([makeStep('普通步骤', 'step_normal')]);
+    const responseId = 'response_default';
     anchoredFlow.response = {
+      id: responseId,
       name: '默认响应',
       type: 'api_response',
       config: {
@@ -1199,7 +1252,7 @@ describe('flowUtils canDropNode', () => {
     assert.deepEqual(
       canDropNode(
         anchoredFlow,
-        { kind: 'canvas', nodeId: anchoredFlow.trigger.name },
+        { kind: 'canvas', nodeId: anchoredFlow.trigger.id },
         { parentNodeId: 'root', slot: 'root', index: 0 },
       ),
       { allowed: false, reason: anchoredReason },
@@ -1207,7 +1260,7 @@ describe('flowUtils canDropNode', () => {
     assert.deepEqual(
       canDropNode(
         anchoredFlow,
-        { kind: 'canvas', nodeId: anchoredFlow.response.name },
+        { kind: 'canvas', nodeId: responseId },
         { parentNodeId: 'root', slot: 'root', index: 0 },
       ),
       { allowed: false, reason: anchoredReason },
@@ -1218,16 +1271,20 @@ describe('flowUtils canDropNode', () => {
 describe('flowEditorStore moveNode', () => {
   it('moves the bottom node above the top node with selection and dirty state', () => {
     useFlowEditorStore.getState().initNewFlow(
-      flowWithSteps([makeStep('A'), makeStep('B'), makeStep('C')]),
+      flowWithSteps([
+        makeStep('A', 'step_a'),
+        makeStep('B', 'step_b'),
+        makeStep('C', 'step_c'),
+      ]),
     );
-    useFlowEditorStore.getState().moveNode('C', { parentNodeId: 'root', slot: 'root', index: 0 });
+    useFlowEditorStore.getState().moveNode('step_c', { parentNodeId: 'root', slot: 'root', index: 0 });
 
     const state = useFlowEditorStore.getState();
     assert.deepEqual(
       state.dsl?.steps.map((node) => node.name),
       ['C', 'A', 'B'],
     );
-    assert.equal(state.selectedNodeId, 'C');
+    assert.equal(state.selectedNodeId, 'step_c');
     assert.equal(state.isDirty, true);
     assert.equal(state.past.length, 1);
     assert.deepEqual(state.future, []);
@@ -1235,24 +1292,31 @@ describe('flowEditorStore moveNode', () => {
 
   it('moves the top node below the bottom node with index adjustment', () => {
     useFlowEditorStore.getState().initNewFlow(
-      flowWithSteps([makeStep('A'), makeStep('B'), makeStep('C')]),
+      flowWithSteps([
+        makeStep('A', 'step_a'),
+        makeStep('B', 'step_b'),
+        makeStep('C', 'step_c'),
+      ]),
     );
-    useFlowEditorStore.getState().moveNode('A', { parentNodeId: 'root', slot: 'root', index: 3 });
+    useFlowEditorStore.getState().moveNode('step_a', { parentNodeId: 'root', slot: 'root', index: 3 });
 
     const state = useFlowEditorStore.getState();
     assert.deepEqual(
       state.dsl?.steps.map((node) => node.name),
       ['B', 'C', 'A'],
     );
-    assert.equal(state.selectedNodeId, 'A');
+    assert.equal(state.selectedNodeId, 'step_a');
     assert.equal(state.isDirty, true);
   });
 
-  it('moves an inner node to root and renames it on sibling name collision', () => {
+  it('moves an inner node to root and keeps duplicate display names with distinct ids', () => {
     useFlowEditorStore.getState().initNewFlow(
-      flowWithSteps([makeForeach('容器', [makeStep('子步骤')]), makeStep('子步骤')]),
+      flowWithSteps([
+        makeForeach('容器', 'foreach_box', [makeStep('子步骤', 'step_inner')]),
+        makeStep('子步骤', 'step_existing'),
+      ]),
     );
-    useFlowEditorStore.getState().moveNode('容器/子步骤', {
+    useFlowEditorStore.getState().moveNode('step_inner', {
       parentNodeId: 'root',
       slot: 'root',
       index: 0,
@@ -1261,23 +1325,44 @@ describe('flowEditorStore moveNode', () => {
     const state = useFlowEditorStore.getState();
     assert.deepEqual(
       state.dsl?.steps.map((node) => node.name),
-      ['子步骤_2', '容器', '子步骤'],
+      ['子步骤', '容器', '子步骤'],
+    );
+    assert.deepEqual(
+      state.dsl?.steps.map((node) => node.id),
+      ['step_inner', 'foreach_box', 'step_existing'],
     );
     const container = state.dsl?.steps[1];
     assert.equal(container?.type, 'foreach');
     if (container?.type === 'foreach') {
       assert.deepEqual(container.config.steps, []);
     }
-    assert.equal(state.selectedNodeId, '子步骤_2');
+    assert.equal(state.selectedNodeId, 'step_inner');
     assert.equal(state.isDirty, true);
   });
 
-  it('moves an outer node into an inner container and updates selection path', () => {
+  it('keeps node id unchanged when renaming a node', () => {
     useFlowEditorStore.getState().initNewFlow(
-      flowWithSteps([makeStep('外步骤'), makeForeach('容器', [makeStep('已有步骤')])]),
+      flowWithSteps([makeStep('旧名称', 'step_rename')]),
     );
-    useFlowEditorStore.getState().moveNode('外步骤', {
-      parentNodeId: '容器',
+    useFlowEditorStore.getState().updateNode('step_rename', (node) => {
+      node.name = '新名称';
+    });
+    const state = useFlowEditorStore.getState();
+    const node = state.dsl?.steps[0];
+    assert.equal(node?.id, 'step_rename');
+    assert.equal(node?.name, '新名称');
+    assert.equal(state.selectedNodeId, 'step_rename');
+  });
+
+  it('moves an outer node into an inner container and keeps flat selection id', () => {
+    useFlowEditorStore.getState().initNewFlow(
+      flowWithSteps([
+        makeStep('外步骤', 'step_outer'),
+        makeForeach('容器', 'foreach_box', [makeStep('已有步骤', 'step_existing')]),
+      ]),
+    );
+    useFlowEditorStore.getState().moveNode('step_outer', {
+      parentNodeId: 'foreach_box',
       slot: 'steps',
       index: 0,
     });
@@ -1295,19 +1380,22 @@ describe('flowEditorStore moveNode', () => {
         ['外步骤', '已有步骤'],
       );
     }
-    assert.equal(state.selectedNodeId, '容器/外步骤');
+    assert.equal(state.selectedNodeId, 'step_outer');
     assert.equal(state.isDirty, true);
   });
 
   it('moves a container node together with its children', () => {
     useFlowEditorStore.getState().initNewFlow(
       flowWithSteps([
-        makeStep('A'),
-        makeStep('B'),
-        makeForeach('容器', [makeStep('子步骤'), makeDbTransaction('事务', [makeStep('事务步骤')])]),
+        makeStep('A', 'step_a'),
+        makeStep('B', 'step_b'),
+        makeForeach('容器', 'foreach_box', [
+          makeStep('子步骤', 'step_child'),
+          makeDbTransaction('事务', 'tx_inner', [makeStep('事务步骤', 'step_tx_child')]),
+        ]),
       ]),
     );
-    useFlowEditorStore.getState().moveNode('容器', { parentNodeId: 'root', slot: 'root', index: 0 });
+    useFlowEditorStore.getState().moveNode('foreach_box', { parentNodeId: 'root', slot: 'root', index: 0 });
 
     const state = useFlowEditorStore.getState();
     assert.deepEqual(
@@ -1330,16 +1418,20 @@ describe('flowEditorStore moveNode', () => {
         );
       }
     }
-    assert.equal(state.selectedNodeId, '容器');
+    assert.equal(state.selectedNodeId, 'foreach_box');
     assert.equal(state.isDirty, true);
   });
 
   it('restores DSL state before and after moveNode via undo and redo', () => {
     useFlowEditorStore.getState().initNewFlow(
-      flowWithSteps([makeStep('A'), makeStep('B'), makeStep('C')]),
+      flowWithSteps([
+        makeStep('A', 'step_a'),
+        makeStep('B', 'step_b'),
+        makeStep('C', 'step_c'),
+      ]),
     );
     const before = structuredClone(useFlowEditorStore.getState().dsl);
-    useFlowEditorStore.getState().moveNode('C', { parentNodeId: 'root', slot: 'root', index: 0 });
+    useFlowEditorStore.getState().moveNode('step_c', { parentNodeId: 'root', slot: 'root', index: 0 });
     const after = structuredClone(useFlowEditorStore.getState().dsl);
 
     assert.deepEqual(
@@ -1354,5 +1446,229 @@ describe('flowEditorStore moveNode', () => {
     useFlowEditorStore.getState().redo();
     assert.deepEqual(useFlowEditorStore.getState().dsl, after);
     assert.equal(useFlowEditorStore.getState().isDirty, true);
+  });
+
+  it('supports redis_lock container tree operations, output variables, and [lock] replay projection', () => {
+    const innerStep: FlowNode = {
+      id: 'var_inner',
+      name: '内层步骤',
+      type: 'var_declare',
+      config: {
+        schema: {
+          type: 'object',
+          properties: {
+            done: { type: 'boolean', default: true },
+          },
+        },
+      },
+    };
+    const lockNode: FlowNode = {
+      id: 'lock_stock',
+      name: '库存锁',
+      type: 'redis_lock',
+      config: {
+        connectionCode: 'shared_redis',
+        lockKey: { sourceType: 'const', value: 'stock:sku-1' },
+        lockTtlSeconds: 30,
+        conflictPolicy: 'fail_fast',
+        waitTimeoutSeconds: 5,
+        steps: [innerStep],
+      },
+    };
+    const afterStep = makeStep('后续响应', 'step_after');
+    const flow = flowWithSteps([lockNode, afterStep]);
+
+    const innerLoc = findNodeLocation(flow, 'var_inner');
+    assert.ok(innerLoc);
+    assert.equal(innerLoc.parentNodeId, 'lock_stock');
+    assert.equal(innerLoc.slot, 'steps');
+
+    useFlowEditorStore.getState().initNewFlow(flow);
+    useFlowEditorStore.getState().insertNode(
+      { parentNodeId: 'lock_stock', slot: 'steps', index: 1 },
+      makeStep('追加步骤', 'step_append'),
+    );
+    const updatedContainer = useFlowEditorStore.getState().dsl?.steps[0];
+    assert.equal(updatedContainer?.type, 'redis_lock');
+    if (updatedContainer?.type === 'redis_lock') {
+      assert.deepEqual(
+        updatedContainer.config.steps.map((n) => n.name),
+        ['内层步骤', '追加步骤'],
+      );
+    }
+
+    useFlowEditorStore.getState().deleteNode('step_append');
+    const afterDelete = useFlowEditorStore.getState().dsl?.steps[0];
+    assert.equal(afterDelete?.type, 'redis_lock');
+    if (afterDelete?.type === 'redis_lock') {
+      assert.deepEqual(
+        afterDelete.config.steps.map((n) => n.name),
+        ['内层步骤'],
+      );
+    }
+
+    const vars = collectAvailableVariables(flow, afterStep.id, []);
+    const stepsGroup = vars.find((g) => g.key === 'steps');
+    assert.ok(stepsGroup);
+    const lockEntry = stepsGroup.children?.find((c) => c.key === 'lock_stock');
+    assert.ok(lockEntry);
+    const outputEntry = lockEntry.children?.find((f) => f.key === 'output');
+    assert.ok(outputEntry);
+    assert.deepEqual(
+      (outputEntry.children ?? []).map((f) => f.key).sort(),
+      ['acquired', 'lockKey', 'released', 'waitedMs'],
+    );
+
+    const detail: ExecutionDetailDto = {
+      executionId: 'exec_lock_1',
+      traceId: 'trace_lock_1',
+      flowId: 'flow_lock_1',
+      flowCode: flow.flowCode,
+      flowName: flow.name,
+      flowVersion: 1,
+      triggerType: 'api',
+      triggerSource: 'debug',
+      status: 'succeeded',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T00:00:00.010Z',
+      durationMs: 10,
+      entryInput: {},
+      summary: {},
+      response: null,
+      errorSummary: null,
+      flowDsl: flow,
+      nodes: [
+        {
+          seqNo: 1,
+          parentSeqNo: null,
+          nodeId: 'lock_stock',
+          nodeName: '库存锁',
+          nodeType: 'redis_lock',
+          scopePath: 'root',
+          iterationIndex: null,
+          attempt: 1,
+          status: 'succeeded',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          durationMs: 5,
+          truncated: false,
+          input: {},
+          output: { acquired: true, released: true, lockKey: 'stock:sku-1', waitedMs: 0 },
+          meta: {},
+          logs: [],
+          error: null,
+        },
+        {
+          seqNo: 2,
+          parentSeqNo: 1,
+          nodeId: 'var_inner',
+          nodeName: '内层步骤',
+          nodeType: 'var_declare',
+          scopePath: 'root/lock_stock[lock]',
+          iterationIndex: null,
+          attempt: 1,
+          status: 'succeeded',
+          startedAt: '2026-01-01T00:00:00.001Z',
+          durationMs: 2,
+          truncated: false,
+          input: {},
+          output: { done: true },
+          meta: {},
+          logs: [],
+          error: null,
+        },
+      ],
+    };
+
+    const recordIndex = indexRecordsByScope(detail.nodes);
+    const projected = projectReplayNodes(detail, recordIndex, {});
+    assert.equal(projected.get('lock_stock')?.status, 'succeeded');
+    assert.equal(projected.get('var_inner')?.status, 'succeeded');
+    assert.equal(projected.get('var_inner')?.scopePath, 'root/lock_stock[lock]/var_inner');
+  });
+
+  it('generates sequential default node names with type + number', () => {
+    const flow = buildMinimalFlow();
+    assert.equal(generateDefaultNodeName('创建变量', []), '创建变量1');
+    assert.equal(
+      generateDefaultNodeName('创建变量', [
+        { id: 'var_1', name: '创建变量1', type: 'var_declare', config: { schema: { type: 'object', properties: {} } } },
+      ]),
+      '创建变量2',
+    );
+    assert.equal(
+      generateDefaultNodeName('创建变量', [
+        { id: 'var_1', name: '创建变量1', type: 'var_declare', config: { schema: { type: 'object', properties: {} } } },
+        { id: 'var_2', name: '创建变量2', type: 'var_declare', config: { schema: { type: 'object', properties: {} } } },
+      ]),
+      '创建变量3',
+    );
+    assert.equal(generateDefaultNodeName('创建变量', flow.steps), '创建变量1');
+  });
+
+  it('assigns default trigger names in applyTriggerTemplate when empty and preserves custom names', () => {
+    const storeState = useFlowEditorStore.getState();
+    const blankTpl: FlowDefinition = {
+      ...buildMinimalFlow(),
+      name: '',
+      trigger: { ...buildMinimalFlow().trigger!, name: '' },
+      steps: [],
+      response: null,
+    };
+    const apiTpl: FlowDefinition = {
+      ...buildMinimalFlow(),
+      name: 'API 请求1',
+      trigger: { ...buildMinimalFlow().trigger!, name: 'API 请求1' },
+      steps: [],
+    };
+    const cronTpl: FlowDefinition = {
+      ...buildMinimalFlow(),
+      name: '定时触发1',
+      triggerType: 'cron',
+      trigger: {
+        id: 'cron_trigger_test',
+        name: '定时触发1',
+        type: 'cron_trigger',
+        config: {
+          cronExpression: '*/15 * * * *',
+          timeZone: 'Asia/Shanghai',
+          enabled: true,
+          concurrencyPolicy: 'skip',
+          maxQueueSize: 3,
+          maxConcurrency: 1,
+          misfirePolicy: 'ignore',
+          misfireGraceSeconds: 60,
+        },
+      },
+      steps: [],
+      response: null,
+    };
+
+    storeState.initNewFlow(blankTpl);
+    storeState.applyTriggerTemplate(apiTpl);
+    assert.equal(useFlowEditorStore.getState().dsl?.name, 'API 请求1');
+    assert.equal(useFlowEditorStore.getState().dsl?.trigger.name, 'API 请求1');
+    assert.equal(useFlowEditorStore.getState().selectedNodeId, 'trigger_test');
+
+    storeState.initNewFlow(blankTpl);
+    storeState.applyTriggerTemplate(cronTpl);
+    assert.equal(useFlowEditorStore.getState().dsl?.name, '定时触发1');
+    assert.equal(useFlowEditorStore.getState().dsl?.trigger.name, '定时触发1');
+
+    storeState.initNewFlow({
+      ...blankTpl,
+      name: '自定义接口',
+      trigger: { ...blankTpl.trigger!, name: '自定义接口' },
+    });
+    storeState.applyTriggerTemplate(apiTpl);
+    assert.equal(useFlowEditorStore.getState().dsl?.name, '自定义接口');
+    assert.equal(useFlowEditorStore.getState().dsl?.trigger.name, '自定义接口');
+  });
+
+  it('returns fallback visual for unknown future node types', () => {
+    const visual = getNodeVisual('unknown_future_node' as FlowNodeType);
+    assert.ok(visual);
+    assert.ok(visual.Icon);
+    assert.ok(visual.bg);
+    assert.ok(visual.softBg);
   });
 });

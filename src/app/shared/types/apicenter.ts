@@ -14,7 +14,9 @@ export type FlowNodeType =
   | 'throw_error'
   | 'early_return'
   | 'connector_invoke'
-  | 'db_transaction';
+  | 'db_transaction'
+  | 'redis_lock'
+  | 'sse_emit';
 
 export type ContainerNodeType =
   | 'condition'
@@ -22,7 +24,8 @@ export type ContainerNodeType =
   | 'while'
   | 'parallel'
   | 'try_catch'
-  | 'db_transaction';
+  | 'db_transaction'
+  | 'redis_lock';
 
 export type DataSchemaType =
   | 'object'
@@ -121,6 +124,15 @@ export interface ApiTriggerConfig {
     maxAgeSeconds: number;
   };
   errorTemplate?: ErrorTemplateSpec | null;
+  responseMode?: 'standard' | 'sse';
+  sse?: {
+    heartbeatIntervalMs?: number;
+    maxDurationMs?: number;
+    idleTimeoutMs?: number;
+    maxEvents?: number;
+    retryMs?: number;
+    headers?: Record<string, string>;
+  };
 }
 
 export interface CronTriggerConfig {
@@ -191,10 +203,10 @@ export interface ParallelBranch {
 }
 
 export interface BaseFlowNode {
+  id: string;
   name: string;
   type: FlowNodeType;
   description?: string;
-  disabled?: boolean;
   errorPolicy?: ErrorPolicy;
 }
 
@@ -384,6 +396,29 @@ export interface DbTransactionNode extends BaseFlowNode {
   };
 }
 
+export interface RedisLockNode extends BaseFlowNode {
+  type: 'redis_lock';
+  config: {
+    connectionCode: string;
+    lockKey: ParamMappingSpec;
+    lockTtlSeconds?: number;
+    conflictPolicy?: 'fail_fast' | 'wait';
+    waitTimeoutSeconds?: number;
+    steps: FlowNode[];
+  };
+}
+
+export interface SseEmitNode extends BaseFlowNode {
+  type: 'sse_emit';
+  config: {
+    event?: ParamMappingSpec | null;
+    id?: ParamMappingSpec | null;
+    dataMode?: 'json' | 'raw';
+    data: ParamMappingSpec;
+    retryMs?: number | null;
+  };
+}
+
 export type FlowNode =
   | ApiTriggerNode
   | CronTriggerNode
@@ -400,7 +435,9 @@ export type FlowNode =
   | ThrowErrorNode
   | EarlyReturnNode
   | ConnectorInvokeNode
-  | DbTransactionNode;
+  | DbTransactionNode
+  | RedisLockNode
+  | SseEmitNode;
 
 export interface FlowSettings {
   timeoutMs: number;
@@ -682,6 +719,7 @@ export interface ConnectorCapabilities {
   supportsSchemaInspection: boolean;
   supportsDynamicOptions: boolean;
   supportsActionAnalysis: boolean;
+  supportsStreaming?: boolean;
 }
 
 export interface ConnectorFieldSpec {
@@ -715,12 +753,14 @@ export type ActionUiControlType =
   | 'boolean'
   | 'select'
   | 'code_editor'
+  | 'param_mapping'
   | 'param_mapping_list'
   | 'param_mapping_table'
   | 'body_mapper'
   | 'key_value'
   | 'dynamic_select'
   | 'dynamic_field_conditions'
+  | 'dynamic_table_rows'
   | (string & {});
 
 export interface ActionUiField {

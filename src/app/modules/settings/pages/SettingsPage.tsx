@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
-import { ApiError, setAdminSecret } from '@/app/core/http/client';
+import { changeMyPassword } from '@/app/core/auth/api';
+import { ApiError } from '@/app/core/http/client';
 import {
   getRuntimeSettings,
-  updateAdminSecret,
   updateRuntimeSettings,
 } from '@/app/modules/settings/api';
 import {
-  AdminSecretPanel,
-  type AdminSecretErrors,
-} from '@/app/modules/settings/components/AdminSecretPanel';
+  ChangePasswordPanel,
+  type ChangePasswordErrors,
+} from '@/app/modules/settings/components/ChangePasswordPanel';
 import {
   ResponseTemplatesPanel,
   type ActiveTemplateKind,
@@ -22,13 +22,14 @@ import {
 import { Button } from '@/app/shared/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/app/shared/components/ui/tabs';
 import { toast } from '@/app/shared/lib/toast';
+import { isSuperAdmin, useAuthStore } from '@/app/stores/authStore';
 import type {
   ApiResponseTemplateSpec,
   ErrorTemplateSpec,
   RuntimeSettingsDto,
 } from '@/app/shared/types/apicenter';
 
-type SettingsTab = 'runtime' | 'templates' | 'secret';
+type SettingsTab = 'runtime' | 'templates' | 'password';
 
 function resolveApiTemplate(s: RuntimeSettingsDto): ApiResponseTemplateSpec {
   return s.defaultApiTemplate ?? s.templateDefaults.apiTemplate;
@@ -39,17 +40,20 @@ function resolveErrorTemplate(s: RuntimeSettingsDto): ErrorTemplateSpec {
 }
 
 export function SettingsPage() {
+  const user = useAuthStore((s) => s.user);
+  const canManageSystem = isSuperAdmin(user);
+
   const [activeTab, setActiveTab] = useState<SettingsTab>('runtime');
   const [activeTemplate, setActiveTemplate] = useState<ActiveTemplateKind>('api');
   const [settings, setSettings] = useState<RuntimeSettingsDto | null>(null);
-  const [currentSecret, setCurrentSecret] = useState('');
-  const [newSecret, setNewSecret] = useState('');
-  const [confirmSecret, setConfirmSecret] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
 
   const [runtimeErrors, setRuntimeErrors] = useState<RuntimeSecurityErrors>({});
   const [templateErrors, setTemplateErrors] = useState<ResponseTemplateErrors>({});
-  const [secretErrors, setSecretErrors] = useState<AdminSecretErrors>({});
+  const [passwordErrors, setPasswordErrors] = useState<ChangePasswordErrors>({});
 
   const load = async () => {
     try {
@@ -148,37 +152,34 @@ export function SettingsPage() {
     await persistRuntimeSettings(settings, '响应模板已保存');
   };
 
-  const updateSecret = async () => {
-    const nextErrors: AdminSecretErrors = {};
-    const trimmedCurrent = currentSecret.trim();
-    const trimmed = newSecret.trim();
-    if (!trimmedCurrent) {
-      nextErrors.currentSecret = '请输入旧管理密钥';
+  const updatePassword = async () => {
+    const nextErrors: ChangePasswordErrors = {};
+    if (!currentPassword) {
+      nextErrors.currentPassword = '请输入当前密码';
     }
-    if (trimmed.length < 8) {
-      nextErrors.newSecret = '管理密钥长度不能少于 8 位字符';
+    if (newPassword.length < 8) {
+      nextErrors.newPassword = '新密码长度不能少于 8 位字符，且需包含大小写字母与数字';
     }
-    if (confirmSecret.trim() !== trimmed) {
-      nextErrors.confirmSecret = '两次输入的管理密钥不一致';
+    if (confirmPassword !== newPassword) {
+      nextErrors.confirmPassword = '两次输入的密码不一致';
     }
     if (Object.keys(nextErrors).length > 0) {
-      setSecretErrors(nextErrors);
+      setPasswordErrors(nextErrors);
       return;
     }
 
-    setSecretErrors({});
+    setPasswordErrors({});
     setSaving(true);
     try {
-      await updateAdminSecret(trimmedCurrent, trimmed);
-      setAdminSecret(trimmed, true);
-      setCurrentSecret('');
-      setNewSecret('');
-      setConfirmSecret('');
-      toast.success('管理密钥已更新，当前会话已同步生效');
+      await changeMyPassword({ currentPassword, newPassword });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      toast.success('密码已更新，其他设备会话已失效');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (e instanceof ApiError && e.code === 'COMMON_VALIDATION_FAILED' && msg.includes('旧管理密钥')) {
-        setSecretErrors({ currentSecret: msg });
+      if (e instanceof ApiError && e.code === 'COMMON_VALIDATION_FAILED' && msg.includes('当前密码')) {
+        setPasswordErrors({ currentPassword: msg });
       }
       toast.error(msg);
     } finally {
@@ -192,7 +193,7 @@ export function SettingsPage() {
     } else if (activeTab === 'templates') {
       void saveTemplates();
     } else {
-      void updateSecret();
+      void updatePassword();
     }
   };
 
@@ -218,7 +219,9 @@ export function SettingsPage() {
     });
   };
 
-  const saveDisabled = saving || ((activeTab === 'runtime' || activeTab === 'templates') && !settings);
+  const readOnlyTab = (activeTab === 'runtime' || activeTab === 'templates') && !canManageSystem;
+  const saveDisabled =
+    saving || readOnlyTab || ((activeTab === 'runtime' || activeTab === 'templates') && !settings);
 
   return (
     <div className="flex h-full w-full flex-col bg-card">
@@ -236,12 +239,18 @@ export function SettingsPage() {
             >
               <TabsTrigger value="runtime">运行与安全</TabsTrigger>
               <TabsTrigger value="templates">模板设置</TabsTrigger>
-              <TabsTrigger value="secret">管理密钥</TabsTrigger>
+              <TabsTrigger value="password">修改密码</TabsTrigger>
             </TabsList>
           </Tabs>
         </div>
 
-        <Button type="button" size="sm" disabled={saveDisabled} onClick={handleHeaderSave}>
+        <Button
+          type="button"
+          size="sm"
+          disabled={saveDisabled}
+          title={readOnlyTab ? '仅超级管理员可修改系统运行参数' : undefined}
+          onClick={handleHeaderSave}
+        >
           <Save className="h-3.5 w-3.5" />
           {saving ? '保存中...' : '保存'}
         </Button>
@@ -296,18 +305,18 @@ export function SettingsPage() {
           />
         ))}
 
-      {activeTab === 'secret' && (
-        <AdminSecretPanel
-          currentSecret={currentSecret}
-          newSecret={newSecret}
-          confirmSecret={confirmSecret}
-          errors={secretErrors}
-          onCurrentSecretChange={setCurrentSecret}
-          onNewSecretChange={setNewSecret}
-          onConfirmSecretChange={setConfirmSecret}
-          onClearError={(field) => setSecretErrors((prev) => ({ ...prev, [field]: undefined }))}
+      {activeTab === 'password' && (
+        <ChangePasswordPanel
+          currentPassword={currentPassword}
+          newPassword={newPassword}
+          confirmPassword={confirmPassword}
+          errors={passwordErrors}
+          onCurrentPasswordChange={setCurrentPassword}
+          onNewPasswordChange={setNewPassword}
+          onConfirmPasswordChange={setConfirmPassword}
+          onClearError={(field) => setPasswordErrors((prev) => ({ ...prev, [field]: undefined }))}
           onSubmit={() => {
-            void updateSecret();
+            void updatePassword();
           }}
         />
       )}

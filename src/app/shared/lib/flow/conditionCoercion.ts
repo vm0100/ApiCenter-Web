@@ -6,7 +6,6 @@ import type {
   ParamMappingSpec,
   VariableTreeNode,
 } from '../../types/apicenter.ts';
-import { combineNodePath, getBranchPathSegment } from './nodeTree.ts';
 import {
   collectAvailableVariables,
   resolveVariableNodeByPath,
@@ -134,40 +133,40 @@ export function normalizeConditionRuleConstValues(
     }
   };
 
-  const walk = (nodes: FlowNode[], parentPath: string | null) => {
+  const walk = (nodes: FlowNode[]) => {
     for (const node of nodes) {
-      const nodePath = combineNodePath(parentPath, node.name);
       switch (node.type) {
         case 'condition': {
-          const variables = collectAvailableVariables(cloned, nodePath, globalVariables);
+          const variables = collectAvailableVariables(cloned, node.id, globalVariables);
           for (const branch of node.config.branches) {
             if (!branch.isDefault && branch.rules) {
               normalizeRules(branch.rules, variables);
             }
-            walk(branch.steps, combineNodePath(nodePath, getBranchPathSegment(node, branch)));
+            walk(branch.steps);
           }
           break;
         }
         case 'while': {
-          const variables = collectAvailableVariables(cloned, nodePath, globalVariables);
+          const variables = collectAvailableVariables(cloned, node.id, globalVariables);
           normalizeRules(node.config.rules, variables);
-          walk(node.config.steps, nodePath);
+          walk(node.config.steps);
           break;
         }
         case 'foreach':
-          walk(node.config.steps, nodePath);
+          walk(node.config.steps);
           break;
         case 'parallel':
           for (const branch of node.config.branches) {
-            walk(branch.steps, combineNodePath(nodePath, getBranchPathSegment(node, branch)));
+            walk(branch.steps);
           }
           break;
         case 'try_catch':
-          walk(node.config.trySteps, combineNodePath(nodePath, 'try'));
-          walk(node.config.catchSteps, combineNodePath(nodePath, 'catch'));
+          walk(node.config.trySteps);
+          walk(node.config.catchSteps);
           break;
         case 'db_transaction':
-          walk(node.config.steps, nodePath);
+        case 'redis_lock':
+          walk(node.config.steps);
           break;
         default:
           break;
@@ -175,6 +174,6 @@ export function normalizeConditionRuleConstValues(
     }
   };
 
-  walk(cloned.steps, null);
+  walk(cloned.steps);
   return cloned;
 }

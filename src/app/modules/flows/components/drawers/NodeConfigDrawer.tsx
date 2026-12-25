@@ -1,23 +1,27 @@
 import { useCallback, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, ChevronDown, Trash2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Trash2, X } from 'lucide-react';
 import { previewCronNextRuns } from '../../api';
+import { ConnectorIconBadge } from '@/app/shared/components/ConnectorIconBadge';
 import { Badge } from '@/app/shared/components/ui/badge';
 import { Button } from '@/app/shared/components/ui/button';
 import { Input } from '@/app/shared/components/ui/input';
 import { ScrollArea } from '@/app/shared/components/ui/scroll-area';
-import { SelectField } from '@/app/shared/components/ui/select-field';
-import { Switch } from '@/app/shared/components/ui/switch';
-import { ANCHORED_TYPES, collectAvailableVariables } from '@/app/shared/lib/flowUtils';
+import {
+  ANCHORED_TYPES,
+  collectAvailableVariables,
+  findNodeLocation,
+  generateDefaultNodeName,
+  getSlotSteps,
+} from '@/app/shared/lib/flowUtils';
 import { toast } from '@/app/shared/lib/toast';
 import type {
   ConnectionDto,
-  ErrorPolicy,
+  ConnectorDescriptor,
   FlowDefinition,
   FlowNode,
   GlobalVariableDto,
   JsPackageDto,
   NodeDescriptorDto,
-  NodeRetryPolicy,
   ScriptModuleDto,
   ValidationDiagnostic,
 } from '@/app/shared/types/apicenter';
@@ -35,8 +39,10 @@ import {
 import {
   ConnectorInvokeForm,
   DbTransactionForm,
+  RedisLockForm,
 } from './forms/IntegrationNodeForms';
 import { ApiResponseForm, ApiTriggerForm, CronTriggerForm } from './forms/TriggerResponseForms';
+import { SseEmitForm } from './forms/SseNodeForms';
 import {
   ListOpForm,
   VarAssignForm,
@@ -51,6 +57,7 @@ interface NodeConfigDrawerProps {
   nodeDescriptors: NodeDescriptorDto[];
   globalVariables: GlobalVariableDto[];
   connections: ConnectionDto[];
+  connectorDescriptors?: ConnectorDescriptor[];
   scriptModules: ScriptModuleDto[];
   jsPackages: JsPackageDto[];
   onUpdateNode: (nodeId: string, updater: (draft: FlowNode) => void) => void;
@@ -62,23 +69,6 @@ interface NodeConfigDrawerProps {
   autoFocusName?: boolean;
 }
 
-const ERROR_POLICY_MODE_OPTIONS = [
-  { value: 'fail', label: '失败中断 (fail)' },
-  { value: 'retry', label: '失败重试 (retry)' },
-  { value: 'continue', label: '失败继续 (continue)' },
-];
-
-const ERROR_POLICY_BACKOFF_OPTIONS = [
-  { value: 'fixed', label: '固定间隔 (fixed)' },
-  { value: 'exponential', label: '指数退避 (exponential)' },
-];
-
-const DEFAULT_RETRY_POLICY: NodeRetryPolicy = {
-  maxAttempts: 2,
-  initialDelayMs: 200,
-  backoff: 'fixed',
-};
-
 export function NodeConfigDrawer({
   dsl,
   node,
@@ -87,6 +77,7 @@ export function NodeConfigDrawer({
   nodeDescriptors,
   globalVariables,
   connections,
+  connectorDescriptors = [],
   scriptModules,
   jsPackages,
   onUpdateNode,
@@ -97,24 +88,14 @@ export function NodeConfigDrawer({
   readOnly = false,
   autoFocusName = false,
 }: NodeConfigDrawerProps) {
-  const effectiveNodePath = nodePath ?? node.name;
+  const effectiveNodePath = nodePath ?? node.id;
   const nodeIdentity = `${effectiveNodePath}:${node.type}`;
   const [cronPreviewState, setCronPreviewState] = useState<{
     key: string;
     runs: string[];
   } | null>(null);
-  const [errorPolicyPanelState, setErrorPolicyPanelState] = useState<{
-    key: string;
-    open: boolean;
-  } | null>(null);
 
   const cronPreview = cronPreviewState?.key === nodeIdentity ? cronPreviewState.runs : [];
-  const errorPolicyMode = node.errorPolicy?.mode ?? 'fail';
-  const errorPolicyRetry = node.errorPolicy?.retry ?? DEFAULT_RETRY_POLICY;
-  const errorPolicyOpen =
-    errorPolicyPanelState?.key === nodeIdentity
-      ? errorPolicyPanelState.open
-      : errorPolicyMode !== 'fail';
 
   const nodeTypeLabel = useMemo(
     () => nodeDescriptors.find((d) => d.type === node.type)?.label ?? node.type,
@@ -136,15 +117,6 @@ export function NodeConfigDrawer({
     },
     [readOnly, onUpdateNode, effectiveNodePath],
   );
-
-  const updateErrorPolicyRetry = (patch: Partial<NodeRetryPolicy>) => {
-    mutate((d) => {
-      d.errorPolicy = {
-        mode: 'retry',
-        retry: { ...(d.errorPolicy?.retry ?? DEFAULT_RETRY_POLICY), ...patch },
-      };
-    });
-  };
 
   const previewCron = async (expr: string) => {
     const timeZone = node.type === 'cron_trigger' ? node.config.timeZone : 'Asia/Shanghai';
@@ -170,9 +142,31 @@ export function NodeConfigDrawer({
     <div className="flex min-h-0 flex-1 flex-col bg-card">
       <div className="shrink-0 border-b border-border bg-card px-4 py-3">
         <div className="flex items-start gap-2.5">
-          <div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white ${bg}`}>
-            <Icon className="h-4 w-4" />
-          </div>
+          {(() => {
+            const boundConn =
+              node.type === 'connector_invoke'
+                ? connections.find((c) => c.code === node.config.connectionCode)
+                : undefined;
+            if (boundConn) {
+              const boundDescriptor = connectorDescriptors.find(
+                (d) => d.providerCode === boundConn.providerType,
+              );
+              return (
+                <ConnectorIconBadge
+                  providerCode={boundConn.providerType}
+                  icon={boundDescriptor?.icon}
+                  size="sm"
+                  showTag={false}
+                  className="mt-0.5"
+                />
+              );
+            }
+            return (
+              <div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white ${bg}`}>
+                <Icon className="h-4 w-4" />
+              </div>
+            );
+          })()}
 
           <div className="min-w-0 flex-1">
             {readOnly ? (
@@ -191,7 +185,31 @@ export function NodeConfigDrawer({
                     d.name = e.target.value;
                   })
                 }
-                onBlur={() => onFieldBlur?.()}
+                onBlur={() => {
+                  if (!node.name.trim()) {
+                    let fallbackName: string;
+                    if (isAnchored) {
+                      fallbackName = generateDefaultNodeName(nodeTypeLabel, []);
+                    } else {
+                      const loc = findNodeLocation(dsl, effectiveNodePath);
+                      const siblings = loc
+                        ? (getSlotSteps(dsl, loc.parentNodeId, loc.slot) ?? dsl.steps)
+                        : dsl.steps;
+                      const otherSiblings = loc
+                        ? siblings.filter((_, idx) => idx !== loc.index)
+                        : siblings;
+                      const baseName =
+                        node.type === 'connector_invoke'
+                          ? (connections.find((c) => c.code === node.config.connectionCode)?.name ?? nodeTypeLabel)
+                          : nodeTypeLabel;
+                      fallbackName = generateDefaultNodeName(baseName, otherSiblings);
+                    }
+                    mutate((d) => {
+                      d.name = fallbackName;
+                    });
+                  }
+                  onFieldBlur?.();
+                }}
                 placeholder={
                   node.type === 'api_trigger' || node.type === 'cron_trigger'
                     ? '输入编排名称'
@@ -205,23 +223,6 @@ export function NodeConfigDrawer({
               <span className="font-medium">{nodeTypeLabel}</span>
               {readOnly && <Badge variant="secondary">只读</Badge>}
             </div>
-
-            {!isAnchored && (
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-[11px] text-muted-foreground">禁用节点 (disabled)</span>
-                <Switch
-                  size="sm"
-                  checked={Boolean(node.disabled)}
-                  disabled={readOnly}
-                  aria-label="禁用节点 (disabled)"
-                  onCheckedChange={(checked) =>
-                    mutate((d) => {
-                      d.disabled = checked;
-                    })
-                  }
-                />
-              </div>
-            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -303,9 +304,17 @@ export function NodeConfigDrawer({
             {node.type === 'cron_trigger' && (
               <CronTriggerForm {...commonProps} node={node} cronPreview={cronPreview} />
             )}
-            {node.type === 'api_response' && <ApiResponseForm {...commonProps} node={node} />}
+            {node.type === 'api_response' && (
+              <ApiResponseForm
+                {...commonProps}
+                node={node}
+                isSseMode={dsl.trigger.type === 'api_trigger' && dsl.trigger.config.responseMode === 'sse'}
+              />
+            )}
+            {node.type === 'sse_emit' && <SseEmitForm {...commonProps} node={node} />}
             {node.type === 'connector_invoke' && <ConnectorInvokeForm {...commonProps} node={node} />}
             {node.type === 'db_transaction' && <DbTransactionForm {...commonProps} node={node} />}
+            {node.type === 'redis_lock' && <RedisLockForm {...commonProps} node={node} />}
             {node.type === 'var_declare' && (
               <VarDeclareForm key={`${node.type}:${readOnly}`} {...commonProps} node={node} />
             )}
@@ -319,101 +328,6 @@ export function NodeConfigDrawer({
             {node.type === 'try_catch' && <TryCatchForm />}
             {node.type === 'throw_error' && <ThrowErrorForm {...commonProps} node={node} />}
             {node.type === 'early_return' && <EarlyReturnForm {...commonProps} node={node} />}
-            {node.type === 'connector_invoke' && (
-              <div className="border-t border-border/70 pt-4">
-                <button
-                  type="button"
-                  aria-expanded={errorPolicyOpen}
-                  onClick={() =>
-                    setErrorPolicyPanelState({ key: nodeIdentity, open: !errorPolicyOpen })
-                  }
-                  className="flex w-full items-center justify-between gap-2 text-left"
-                >
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${
-                        errorPolicyOpen ? '' : '-rotate-90'
-                      }`}
-                    />
-                    错误处理策略 (errorPolicy)
-                  </span>
-                  <Badge variant="secondary">{errorPolicyMode}</Badge>
-                </button>
-
-                {errorPolicyOpen && (
-                  <div className="mt-3 space-y-3.5">
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] text-muted-foreground">策略模式</span>
-                      <SelectField
-                        value={errorPolicyMode}
-                        disabled={readOnly}
-                        onValueChange={(next) =>
-                          mutate((d) => {
-                            const nextMode = next as ErrorPolicy['mode'];
-                            d.errorPolicy =
-                              nextMode === 'retry'
-                                ? {
-                                    mode: 'retry',
-                                    retry: d.errorPolicy?.retry ?? { ...DEFAULT_RETRY_POLICY },
-                                  }
-                                : { mode: nextMode };
-                          })
-                        }
-                        options={ERROR_POLICY_MODE_OPTIONS}
-                      />
-                    </div>
-
-                    {errorPolicyMode === 'retry' && (
-                      <>
-                        <div className="space-y-1.5">
-                          <span className="text-[11px] text-muted-foreground">
-                            最大尝试次数 (maxAttempts 1~5)
-                          </span>
-                          <Input
-                            type="number"
-                            min={1}
-                            max={5}
-                            disabled={readOnly}
-                            value={errorPolicyRetry.maxAttempts}
-                            onChange={(e) =>
-                              updateErrorPolicyRetry({ maxAttempts: Number(e.target.value) })
-                            }
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <span className="text-[11px] text-muted-foreground">
-                            初始延迟毫秒 (initialDelayMs 0~10000)
-                          </span>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={10000}
-                            disabled={readOnly}
-                            value={errorPolicyRetry.initialDelayMs}
-                            onChange={(e) =>
-                              updateErrorPolicyRetry({ initialDelayMs: Number(e.target.value) })
-                            }
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <span className="text-[11px] text-muted-foreground">退避方式 (backoff)</span>
-                          <SelectField
-                            value={errorPolicyRetry.backoff}
-                            disabled={readOnly}
-                            onValueChange={(next) =>
-                              updateErrorPolicyRetry({
-                                backoff: next as NodeRetryPolicy['backoff'],
-                              })
-                            }
-                            options={ERROR_POLICY_BACKOFF_OPTIONS}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </fieldset>
         </div>
       </ScrollArea>

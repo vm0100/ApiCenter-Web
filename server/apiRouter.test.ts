@@ -6,16 +6,28 @@ import express from 'express';
 import { createApiCenterRouter } from './apiRouter.ts';
 import { createInitialStore, type ApiCenterStore } from './store.ts';
 
-async function jsonFetch<T>(baseUrl: string, path: string, init?: RequestInit): Promise<{ status: number; body: T }> {
+let defaultCookieHeader = '';
+
+async function jsonFetch<T>(
+  baseUrl: string,
+  path: string,
+  init?: RequestInit & { cookie?: string | null },
+): Promise<{ status: number; body: T; setCookie: string | null }> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const cookie = init?.cookie === undefined ? defaultCookieHeader : init.cookie;
+  if (cookie) {
+    headers.set('Cookie', cookie);
+  }
   const res = await fetch(`${baseUrl}${path}`, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
-  const body = (await res.json()) as T;
-  return { status: res.status, body };
+  const text = await res.text();
+  const body = (text ? JSON.parse(text) : undefined) as T;
+  return { status: res.status, body, setCookie: res.headers.get('set-cookie') };
 }
 
 describe('ApiCenter mock API endpoints', () => {
@@ -35,6 +47,16 @@ describe('ApiCenter mock API endpoints', () => {
     });
     const address = server.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}/api-center/api/v1`;
+
+    const loginRes = await jsonFetch<{ userName: string }>(baseUrl, '/auth/login', {
+      method: 'POST',
+      cookie: null,
+      body: JSON.stringify({ userName: 'admin', password: 'Admin@123456' }),
+    });
+    assert.equal(loginRes.status, 200);
+    assert.ok(loginRes.setCookie);
+    assert.ok(loginRes.setCookie.includes('HttpOnly'));
+    defaultCookieHeader = loginRes.setCookie.split(';')[0];
   });
 
   after(async () => {
@@ -49,7 +71,7 @@ describe('ApiCenter mock API endpoints', () => {
       '/node-descriptors',
     );
     assert.equal(all.status, 200);
-    assert.equal(all.body.length, 16);
+    assert.equal(all.body.length, 18);
 
     const byCat = await jsonFetch<Array<{ type: string; category: string }>>(
       baseUrl,
@@ -117,10 +139,23 @@ describe('ApiCenter mock API endpoints', () => {
     assert.ok(availableRedis.body.some((a) => a.actionCode === 'cache_decr'));
 
     const insertSchema = await jsonFetch<{
+      uiSchema: {
+        sections: Array<{
+          fields: Array<{
+            bindPath: string;
+            controlType: string;
+            props?: Record<string, unknown>;
+          }>;
+        }>;
+      };
       outputSchema: { properties: Record<string, unknown> };
     }>(baseUrl, '/connections/erp_mysql/actions/db_insert/schema');
     assert.equal(insertSchema.status, 200);
     assert.ok('lastInsertId' in insertSchema.body.outputSchema.properties);
+    const insertFields = insertSchema.body.uiSchema.sections.flatMap((s) => s.fields);
+    const rowsField = insertFields.find((f) => f.bindPath === 'inputs.rows');
+    assert.equal(rowsField?.controlType, 'dynamic_table_rows');
+    assert.equal(rowsField?.props?.mode, 'insert');
 
     const createdRedis = await jsonFetch<{ connectionId: string }>(baseUrl, '/connections', {
       method: 'POST',
@@ -156,10 +191,10 @@ describe('ApiCenter mock API endpoints', () => {
       `/connections/${createdDb.body.connectionId}/actions`,
     );
     assert.equal(createdDbActions.status, 200);
-    assert.equal(createdDbActions.body.length, 2);
+    assert.equal(createdDbActions.body.length, 1);
     assert.deepEqual(
       createdDbActions.body.map((a) => a.actionKind),
-      ['db_query', 'db_execute'],
+      ['db_query'],
     );
   });
 
@@ -568,14 +603,25 @@ describe('ApiCenter mock API endpoints', () => {
     assert.equal(movedFlow.status, 200);
     assert.equal(movedFlow.body.flow.groupId, rootRes.body.groupId);
 
-    const delChild = await fetch(`${baseUrl}/flow-groups/${childRes.body.groupId}`, { method: 'DELETE' });
+    const delChild = await fetch(`${baseUrl}/flow-groups/${childRes.body.groupId}`, {
+      method: 'DELETE',
+      headers: { Cookie: defaultCookieHeader },
+    });
     assert.equal(delChild.status, 204);
 
-    const importRes = await fetch(`${baseUrl}/flows/import-json`, { method: 'POST' });
+    const importRes = await fetch(`${baseUrl}/flows/import-json`, {
+      method: 'POST',
+      headers: { Cookie: defaultCookieHeader },
+    });
     assert.equal(importRes.status, 404);
-    const exportRes = await fetch(`${baseUrl}/flows/flow_order_summary/export-json`);
+    const exportRes = await fetch(`${baseUrl}/flows/flow_order_summary/export-json`, {
+      headers: { Cookie: defaultCookieHeader },
+    });
     assert.equal(exportRes.status, 404);
-    const testActionRes = await fetch(`${baseUrl}/connections/conn_erp_mysql/actions/any/test`, { method: 'POST' });
+    const testActionRes = await fetch(`${baseUrl}/connections/conn_erp_mysql/actions/any/test`, {
+      method: 'POST',
+      headers: { Cookie: defaultCookieHeader },
+    });
     assert.equal(testActionRes.status, 404);
   });
 
@@ -666,7 +712,7 @@ describe('ApiCenter mock API endpoints', () => {
     store.executions.unshift(runningExec);
     const cancelRes = await fetch(
       `${baseUrl}/cron-jobs/${cronFlow.flowId}/executions/exec_running_cancel_test/cancel`,
-      { method: 'POST' },
+      { method: 'POST', headers: { Cookie: defaultCookieHeader } },
     );
     assert.equal(cancelRes.status, 204);
     assert.equal(runningExec.status, 'cancelled');
@@ -778,5 +824,191 @@ describe('ApiCenter mock API endpoints', () => {
       `/executions/${cappedRun.body.executionId}`,
     );
     assert.equal(cappedDetail.body.errorSummary.code, 'FLOW_LOOP_LIMIT_EXCEEDED');
+  });
+
+  it('serves redis_lock descriptor, validates connection reference, and executes in debug runner', async () => {
+    const descriptors = await jsonFetch<
+      Array<{ type: string; category: string; isContainer: boolean; supportsErrorPolicy: boolean }>
+    >(baseUrl, '/node-descriptors?keyword=redis_lock');
+    assert.equal(descriptors.status, 200);
+    const lockDesc = descriptors.body.find((d) => d.type === 'redis_lock');
+    assert.ok(lockDesc);
+    assert.equal(lockDesc.category, 'external');
+    assert.equal(lockDesc.isContainer, true);
+    assert.equal(lockDesc.supportsErrorPolicy, false);
+
+    const makeLockDsl = (connectionCode: string) => ({
+      schemaVersion: '2.0',
+      flowCode: 'order_summary',
+      name: 'Redis Lock Mock Test',
+      triggerType: 'api',
+      tags: [],
+      description: '',
+      settings: {
+        timeoutMs: 10000,
+        traceMode: 'all',
+        traceSampleRate: 1,
+        slowThresholdMs: 2000,
+        maxNestingDepth: 16,
+        maxNodeCount: 200,
+        maxExecutedSteps: 2000,
+      },
+      trigger: {
+        id: 'api_trigger_lock',
+        name: 'API 请求',
+        type: 'api_trigger',
+        config: {
+          method: 'POST',
+          path: '/v1/test-lock',
+          parameters: [],
+          body: { mode: 'none' },
+          auth: { type: 'none' },
+        },
+      },
+      steps: [
+        {
+          id: 'lock_order',
+          name: '订单锁',
+          type: 'redis_lock',
+          config: {
+            connectionCode,
+            lockKey: { sourceType: 'const', value: 'order:1001' },
+            lockTtlSeconds: 30,
+            conflictPolicy: 'fail_fast',
+            waitTimeoutSeconds: 5,
+            steps: [
+              {
+                id: 'var_inner',
+                name: '锁内变量',
+                type: 'var_declare',
+                config: {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', defaultValue: true },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      response: {
+        id: 'api_response_lock',
+        name: 'API 响应',
+        type: 'api_response',
+        config: {
+          statusCode: { sourceType: 'const', value: 200 },
+          contentType: 'application/json',
+          bodyMode: 'json',
+          headers: {},
+          body: { sourceType: 'const', value: { ok: true } },
+        },
+      },
+    });
+
+    const invalidRes = await jsonFetch<{ valid: boolean; diagnostics: Array<{ severity: string; message: string }> }>(
+      baseUrl,
+      '/flows/flow_order_summary/validate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draftDsl: makeLockDsl('missing_redis_conn') }),
+      },
+    );
+    assert.equal(invalidRes.status, 200);
+    assert.equal(invalidRes.body.valid, false);
+    assert.ok(invalidRes.body.diagnostics.some((d) => d.severity === 'error'));
+
+    const debugRun = await jsonFetch<{ executionId: string; status: string }>(
+      baseUrl,
+      '/flows/flow_order_summary/debug',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draftDsl: makeLockDsl('shared_redis'), input: {} }),
+      },
+    );
+    assert.equal(debugRun.status, 200);
+    assert.equal(debugRun.body.status, 'succeeded');
+
+    const detail = await jsonFetch<{
+      nodes: Array<{
+        nodeId: string;
+        nodeType: string;
+        scopePath: string;
+        output: { acquired?: boolean; released?: boolean; lockKey?: string; waitedMs?: number } | null;
+      }>;
+    }>(baseUrl, `/executions/${debugRun.body.executionId}`);
+    assert.equal(detail.status, 200);
+    const lockNode = detail.body.nodes.find((n) => n.nodeType === 'redis_lock');
+    assert.ok(lockNode);
+    assert.equal(lockNode.output?.acquired, true);
+    assert.equal(lockNode.output?.released, true);
+    assert.equal(lockNode.output?.waitedMs, 0);
+    const childNode = detail.body.nodes.find((n) => n.nodeId === 'var_inner');
+    assert.ok(childNode);
+    assert.equal(childNode.scopePath, 'root/lock_order[lock]');
+  });
+
+  it('enforces cookie authentication, user management, and RBAC roles', async () => {
+    const unauth = await jsonFetch<{ code: string }>(baseUrl, '/flows', { cookie: null });
+    assert.equal(unauth.status, 401);
+    assert.equal(unauth.body.code, 'AUTH_UNAUTHORIZED');
+
+    const me = await jsonFetch<{ userName: string; roles: string[] }>(baseUrl, '/auth/me');
+    assert.equal(me.status, 200);
+    assert.equal(me.body.userName, 'admin');
+    assert.deepEqual(me.body.roles, ['SuperAdmin']);
+
+    const roles = await jsonFetch<Array<{ name: string }>>(baseUrl, '/roles');
+    assert.equal(roles.status, 200);
+    assert.equal(roles.body.length, 3);
+
+    const created = await jsonFetch<{ id: string; userName: string; roles: string[] }>(baseUrl, '/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        userName: 'viewer_test',
+        displayName: '只读测试',
+        email: 'viewer@test.local',
+        password: 'Viewer@123456',
+        roles: ['Viewer'],
+        isEnabled: true,
+      }),
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.userName, 'viewer_test');
+
+    const viewerLogin = await jsonFetch<{ roles: string[] }>(baseUrl, '/auth/login', {
+      method: 'POST',
+      cookie: null,
+      body: JSON.stringify({ userName: 'viewer_test', password: 'Viewer@123456' }),
+    });
+    assert.equal(viewerLogin.status, 200);
+    const viewerCookie = viewerLogin.setCookie!.split(';')[0];
+
+    const viewerUsers = await jsonFetch<{ code: string }>(baseUrl, '/users', { cookie: viewerCookie });
+    assert.equal(viewerUsers.status, 403);
+    assert.equal(viewerUsers.body.code, 'AUTH_FORBIDDEN');
+
+    const viewerSettings = await jsonFetch<{ code: string }>(baseUrl, '/settings/runtime', {
+      method: 'PUT',
+      cookie: viewerCookie,
+      body: JSON.stringify({ blockPrivateNetworks: true }),
+    });
+    assert.equal(viewerSettings.status, 403);
+    assert.equal(viewerSettings.body.code, 'AUTH_FORBIDDEN');
+
+    const logoutRes = await jsonFetch<void>(baseUrl, '/auth/logout', {
+      method: 'POST',
+      cookie: viewerCookie,
+    });
+    assert.equal(logoutRes.status, 204);
+
+    const afterLogout = await jsonFetch<{ code: string }>(baseUrl, '/auth/me', { cookie: viewerCookie });
+    assert.equal(afterLogout.status, 401);
+    assert.equal(afterLogout.body.code, 'AUTH_UNAUTHORIZED');
+
+    const deleted = await jsonFetch<void>(baseUrl, `/users/${created.body.id}`, { method: 'DELETE' });
+    assert.equal(deleted.status, 204);
   });
 });

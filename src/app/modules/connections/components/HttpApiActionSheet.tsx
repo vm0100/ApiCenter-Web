@@ -79,6 +79,10 @@ export interface HttpApiActionPayload {
     contentType: string;
     requestBodySchema: ApiSchemaField;
     responses: ApiResponseSpec[];
+    responseMode?: 'standard' | 'sse';
+    sseConsumeMode?: 'collect' | 'passthrough';
+    sseMaxEvents?: number;
+    sseIdleTimeoutMs?: number;
   };
 }
 
@@ -114,6 +118,17 @@ const RESPONSE_CONTENT_TYPES = [
   { value: 'application/json', label: 'application/json' },
   { value: 'text/plain', label: 'text/plain' },
   { value: 'application/xml', label: 'application/xml' },
+  { value: 'text/event-stream', label: 'text/event-stream' },
+];
+
+const RESPONSE_MODE_OPTIONS = [
+  { value: 'standard', label: '标准响应 (standard)' },
+  { value: 'sse', label: 'SSE 流式响应 (sse)' },
+];
+
+const SSE_CONSUME_MODE_OPTIONS = [
+  { value: 'collect', label: '收集为节点输出 (collect)' },
+  { value: 'passthrough', label: '直通转发到上游 SSE (passthrough)' },
 ];
 
 let uidSeq = 1;
@@ -156,6 +171,38 @@ function SectionBar({
   );
 }
 
+function resolveEffectiveContentType(bodyType: ApiBodyType, rawContentType: string): string {
+  switch (bodyType) {
+    case 'form-data':
+      return 'multipart/form-data';
+    case 'x-www-form-urlencoded':
+      return 'application/x-www-form-urlencoded';
+    case 'binary':
+      return 'application/octet-stream';
+    case 'raw':
+      return BODY_CONTENT_TYPES.some((opt) => opt.value === rawContentType)
+        ? rawContentType
+        : 'application/json';
+  }
+}
+
+function inferBodyType(spec: Record<string, unknown>): ApiBodyType {
+  const explicit = String(spec.bodyType ?? '').trim().toLowerCase();
+  if (
+    explicit === 'form-data' ||
+    explicit === 'x-www-form-urlencoded' ||
+    explicit === 'raw' ||
+    explicit === 'binary'
+  ) {
+    return explicit;
+  }
+  const ct = String(spec.contentType ?? '').toLowerCase();
+  if (ct.includes('multipart/form-data')) return 'form-data';
+  if (ct.includes('x-www-form-urlencoded')) return 'x-www-form-urlencoded';
+  if (ct.includes('octet-stream')) return 'binary';
+  return 'raw';
+}
+
 function buildInitialSheetState(editingAction: ConnectionActionDto | null) {
   if (!editingAction) {
     return {
@@ -171,6 +218,10 @@ function buildInitialSheetState(editingAction: ConnectionActionDto | null) {
       requestBodySchema: createEmptyRootSchema('RequestBody'),
       responses: [createEmptyResponse('200')],
       activeStatusCode: '200',
+      responseMode: 'standard' as 'standard' | 'sse',
+      sseConsumeMode: 'collect' as 'collect' | 'passthrough',
+      sseMaxEventsText: '',
+      sseIdleTimeoutMsText: '',
     };
   }
   const spec = editingAction.spec ?? {};
@@ -178,6 +229,8 @@ function buildInitialSheetState(editingAction: ConnectionActionDto | null) {
     Array.isArray(spec.responses) && spec.responses.length > 0
       ? (spec.responses as ApiResponseSpec[])
       : [createEmptyResponse('200')];
+  const bodyType = inferBodyType(spec);
+  const rawContentType = String(spec.contentType ?? 'application/json');
   return {
     name: editingAction.name,
     actionCode: editingAction.actionCode,
@@ -186,12 +239,16 @@ function buildInitialSheetState(editingAction: ConnectionActionDto | null) {
     tagsText: Array.isArray(spec.tags) ? spec.tags.join(', ') : '',
     description: editingAction.description ?? '',
     requestParams: Array.isArray(spec.requestParams) ? (spec.requestParams as ApiParamRow[]) : [],
-    bodyType: (spec.bodyType as ApiBodyType) || 'raw',
-    contentType: String(spec.contentType ?? 'application/json'),
+    bodyType,
+    contentType: resolveEffectiveContentType(bodyType, rawContentType),
     requestBodySchema:
       (spec.requestBodySchema as ApiSchemaField | undefined) ?? createEmptyRootSchema('RequestBody'),
     responses: parsedResponses,
     activeStatusCode: parsedResponses[0].statusCode,
+    responseMode: (String(spec.responseMode ?? '').toLowerCase() === 'sse' ? 'sse' : 'standard') as 'standard' | 'sse',
+    sseConsumeMode: (String(spec.sseConsumeMode ?? '').toLowerCase() === 'passthrough' ? 'passthrough' : 'collect') as 'collect' | 'passthrough',
+    sseMaxEventsText: spec.sseMaxEvents !== undefined && spec.sseMaxEvents !== null ? String(spec.sseMaxEvents) : '',
+    sseIdleTimeoutMsText: spec.sseIdleTimeoutMs !== undefined && spec.sseIdleTimeoutMs !== null ? String(spec.sseIdleTimeoutMs) : '',
   };
 }
 
@@ -217,6 +274,10 @@ function HttpApiActionSheetBody({
 
   const [responses, setResponses] = useState<ApiResponseSpec[]>(initial.responses);
   const [activeStatusCode, setActiveStatusCode] = useState(initial.activeStatusCode);
+  const [responseMode, setResponseMode] = useState<'standard' | 'sse'>(initial.responseMode);
+  const [sseConsumeMode, setSseConsumeMode] = useState<'collect' | 'passthrough'>(initial.sseConsumeMode);
+  const [sseMaxEventsText, setSseMaxEventsText] = useState(initial.sseMaxEventsText);
+  const [sseIdleTimeoutMsText, setSseIdleTimeoutMsText] = useState(initial.sseIdleTimeoutMsText);
   const [addingStatus, setAddingStatus] = useState(false);
   const [newStatusInput, setNewStatusInput] = useState('400');
 
@@ -276,8 +337,8 @@ function HttpApiActionSheetBody({
     if (!name.trim()) nextErrors.name = '请输入 API 名称';
     if (!actionCode.trim()) {
       nextErrors.actionCode = '请输入动作编码';
-    } else if (!/^[a-zA-Z0-9_-]+$/.test(actionCode.trim())) {
-      nextErrors.actionCode = '动作编码仅支持字母、数字、下划线或连字符';
+    } else if (!/^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/.test(actionCode.trim())) {
+      nextErrors.actionCode = '动作编码必须以字母开头，仅支持字母、数字、下划线或连字符，长度 2–64 位';
     }
     if (!path.trim()) {
       nextErrors.path = '请输入请求路径';
@@ -306,14 +367,28 @@ function HttpApiActionSheetBody({
               .filter(Boolean),
             requestParams,
             bodyType,
-            contentType,
+            contentType: resolveEffectiveContentType(bodyType, contentType),
             requestBodySchema,
             responses,
+            responseMode,
+            ...(responseMode === 'sse'
+              ? {
+                  sseConsumeMode,
+                  ...(sseMaxEventsText.trim() !== '' && Number.isFinite(Number(sseMaxEventsText))
+                    ? { sseMaxEvents: Number(sseMaxEventsText) }
+                    : {}),
+                  ...(sseIdleTimeoutMsText.trim() !== '' && Number.isFinite(Number(sseIdleTimeoutMsText))
+                    ? { sseIdleTimeoutMs: Number(sseIdleTimeoutMsText) }
+                    : {}),
+                }
+              : {}),
           },
         },
         editingAction?.actionId ?? null,
       );
       onOpenChange(false);
+    } catch {
+      // Error feedback is already displayed via toast in onSave; keep sheet open without unhandled rejection.
     } finally {
       setSaving(false);
     }
@@ -797,6 +872,50 @@ function HttpApiActionSheetBody({
 
                   <div className="space-y-2.5">
                     <div className="text-xs font-medium text-foreground">响应主体（body）</div>
+                    <div className="space-y-1.5">
+                      <Label className="text-muted-foreground">响应模式</Label>
+                      <SelectField
+                        value={responseMode}
+                        onValueChange={(val) => setResponseMode(val as 'standard' | 'sse')}
+                        options={RESPONSE_MODE_OPTIONS}
+                        ariaLabel="响应模式"
+                      />
+                    </div>
+                    {responseMode === 'sse' && (
+                      <div className="space-y-2.5 rounded-md border border-border/80 bg-muted/30 p-3">
+                        <div className="space-y-1.5">
+                          <Label className="text-muted-foreground">消费方式</Label>
+                          <SelectField
+                            value={sseConsumeMode}
+                            onValueChange={(val) =>
+                              setSseConsumeMode(val as 'collect' | 'passthrough')
+                            }
+                            options={SSE_CONSUME_MODE_OPTIONS}
+                            ariaLabel="SSE 消费方式"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label className="text-muted-foreground">最大事件数（可选）</Label>
+                          <Input
+                            type="number"
+                            value={sseMaxEventsText}
+                            onChange={(e) => setSseMaxEventsText(e.target.value)}
+                            placeholder="留空则使用编排/平台默认值"
+                            className="font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label className="text-muted-foreground">空闲超时 ms（可选）</Label>
+                          <Input
+                            type="number"
+                            value={sseIdleTimeoutMsText}
+                            onChange={(e) => setSseIdleTimeoutMsText(e.target.value)}
+                            placeholder="留空则使用编排/平台默认值"
+                            className="font-mono"
+                          />
+                        </div>
+                      </div>
+                    )}
                     <div className="space-y-1.5">
                       <Label className="text-muted-foreground">返回 Body 格式</Label>
                       <SelectField

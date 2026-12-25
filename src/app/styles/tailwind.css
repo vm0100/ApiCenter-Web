@@ -205,3 +205,31 @@
   );
   background-attachment: local;
 }
+
+.apicenter-step-id-hidden {
+  font-size: 0 !important;
+  letter-spacing: 0 !important;
+  color: transparent !important;
+}
+
+.apicenter-step-pill {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  border: 1px solid #c7d2fe;
+  background-color: #eef2ff;
+  color: #3730a3;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.apicenter-step-id-editing {
+  background-color: rgba(99, 102, 241, 0.1);
+  border-bottom: 1px dashed #6366f1;
+  border-radius: 2px;
+}

@@ -23,36 +23,118 @@ const CONTAINER_TYPES = new Set<FlowNodeType>([
   'parallel',
   'try_catch',
   'db_transaction',
+  'redis_lock',
 ]);
 
-export const NODE_PATH_SEPARATOR = '/';
-const RESERVED_NODE_NAME_SEGMENTS = new Set(['output', 'error']);
+const RANDOM_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const RANDOM_SUFFIX_LENGTH = 6;
+const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const NODE_ID_RE = /^[a-zA-Z][a-zA-Z0-9_]{1,63}$/;
+const RESERVED_NODE_IDS = new Set(['output', 'error']);
 
-export function combineNodePath(parentPath: string | null | undefined, segment: string): string {
-  return parentPath ? `${parentPath}${NODE_PATH_SEPARATOR}${segment}` : segment;
+const NODE_ID_PREFIX_MAP: Record<FlowNodeType, string> = {
+  api_trigger: 'trigger',
+  cron_trigger: 'cron',
+  api_response: 'response',
+  var_declare: 'var',
+  var_assign: 'set',
+  list_op: 'list',
+  condition: 'if',
+  foreach: 'foreach',
+  while: 'while',
+  loop_break: 'break',
+  parallel: 'parallel',
+  try_catch: 'try',
+  throw_error: 'throw',
+  early_return: 'return',
+  db_transaction: 'tx',
+  redis_lock: 'lock',
+  sse_emit: 'sse',
+  connector_invoke: 'connect',
+};
+
+function randomSuffix(): string {
+  const bytes = new Uint8Array(RANDOM_SUFFIX_LENGTH);
+  globalThis.crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < RANDOM_SUFFIX_LENGTH; i += 1) {
+    out += RANDOM_ALPHABET[bytes[i] % RANDOM_ALPHABET.length];
+  }
+  return out;
 }
 
-export function getBranchPathSegment(parent: FlowNode, branchIdOrLabel: { id: string; label?: string; name?: string }): string {
-  if (parent.type === 'condition') return (branchIdOrLabel.label ?? '').trim() || branchIdOrLabel.id;
-  if (parent.type === 'parallel') return (branchIdOrLabel.name ?? '').trim() || branchIdOrLabel.id;
-  return branchIdOrLabel.id;
+function generateWithPrefix(prefix: string, existingIds?: Set<string>): string {
+  while (true) {
+    const candidate = `${prefix}_${randomSuffix()}`;
+    if (!existingIds || !existingIds.has(candidate)) {
+      return candidate;
+    }
+  }
 }
 
-export function validateNodeNameSegment(name: string): string | null {
-  const trimmed = name.trim();
-  if (!trimmed) return '节点名称不能为空';
-  if (trimmed !== name) return '节点名称首尾不能包含空白字符';
-  if (trimmed.includes(NODE_PATH_SEPARATOR)) return `节点名称不能包含路径分隔符 "${NODE_PATH_SEPARATOR}"`;
-  if (RESERVED_NODE_NAME_SEGMENTS.has(trimmed)) return `节点名称不能使用保留字 "${trimmed}"`;
-  return null;
+export function getNodeIdPrefix(type: FlowNodeType, connectorProviderType?: string): string {
+  if (type === 'connector_invoke' && connectorProviderType) {
+    const normalized = connectorProviderType.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+    return normalized ? `connect_${normalized}` : 'connect';
+  }
+  return NODE_ID_PREFIX_MAP[type];
+}
+
+export function isValidNodeId(id: string): boolean {
+  return NODE_ID_RE.test(id) && !RESERVED_NODE_IDS.has(id);
+}
+
+export function generateNodeId(
+  type: FlowNodeType,
+  existingIds?: Set<string>,
+  connectorProviderType?: string,
+): string {
+  return generateWithPrefix(getNodeIdPrefix(type, connectorProviderType), existingIds);
+}
+
+export function generateBranchId(existingIds?: Set<string>): string {
+  return generateWithPrefix('branch', existingIds);
+}
+
+export function collectAllNodeIds(dsl: FlowDefinition): Set<string> {
+  const ids = new Set<string>();
+  if (dsl.trigger?.id) ids.add(dsl.trigger.id);
+  if (dsl.response?.id) ids.add(dsl.response.id);
+  const walk = (nodes: FlowNode[]) => {
+    for (const n of nodes) {
+      if (n.id) ids.add(n.id);
+      for (const list of getChildStepArrays(n)) walk(list);
+    }
+  };
+  walk(dsl.steps);
+  return ids;
+}
+
+export function buildNodeDisplayMap(dsl: FlowDefinition): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (dsl.trigger?.id) map[dsl.trigger.id] = dsl.trigger.name;
+  if (dsl.response?.id) map[dsl.response.id] = dsl.response.name;
+  const walk = (nodes: FlowNode[]) => {
+    for (const n of nodes) {
+      if (n.id) map[n.id] = n.name;
+      for (const list of getChildStepArrays(n)) walk(list);
+    }
+  };
+  walk(dsl.steps);
+  return map;
 }
 
 export function sanitizeNodeNameBase(raw: string): string {
-  const stripped = raw.replace(/\//g, '_').trim();
-  if (!stripped || RESERVED_NODE_NAME_SEGMENTS.has(stripped)) {
-    return '步骤';
-  }
-  return stripped;
+  const trimmed = raw.trim();
+  return trimmed || '步骤';
+}
+
+export function generateDefaultNodeName(baseName: string, siblings: FlowNode[]): string {
+  const used = new Set(siblings.map((s) => s.name));
+  const cleanBase = sanitizeNodeNameBase(baseName);
+  let i = 1;
+  while (used.has(`${cleanBase}${i}`)) i += 1;
+  return `${cleanBase}${i}`;
 }
 
 export function generateUniqueSiblingName(baseName: string, siblings: FlowNode[]): string {
@@ -64,16 +146,9 @@ export function generateUniqueSiblingName(baseName: string, siblings: FlowNode[]
   return `${cleanBase}_${i}`;
 }
 
-export function formatStepsExpression(nodePath: string): string {
-  const segments = nodePath.split(NODE_PATH_SEPARATOR).filter(Boolean);
-  let acc = 'steps';
-  for (const seg of segments) {
-    acc = formatPropertyAccess(acc, seg);
-  }
-  return acc;
+export function formatStepsExpression(nodeId: string): string {
+  return formatPropertyAccess('steps', nodeId);
 }
-
-const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export function formatPropertyAccess(parentPath: string, key: string): string {
   if (IDENTIFIER_RE.test(key)) return `${parentPath}.${key}`;
@@ -86,6 +161,7 @@ export function getChildStepArrays(node: FlowNode): FlowNode[][] {
     case 'foreach':
     case 'while':
     case 'db_transaction':
+    case 'redis_lock':
       return [node.config.steps];
     case 'condition':
     case 'parallel':
@@ -97,61 +173,31 @@ export function getChildStepArrays(node: FlowNode): FlowNode[][] {
   }
 }
 
-export function getChildStepSlots(node: FlowNode, parentPath: string): Array<{ segmentPath: string; steps: FlowNode[] }> {
-  switch (node.type) {
-    case 'foreach':
-    case 'while':
-    case 'db_transaction':
-      return [{ segmentPath: parentPath, steps: node.config.steps }];
-    case 'condition':
-    case 'parallel':
-      return node.config.branches.map((b) => ({
-        segmentPath: combineNodePath(parentPath, getBranchPathSegment(node, b)),
-        steps: b.steps,
-      }));
-    case 'try_catch':
-      return [
-        { segmentPath: combineNodePath(parentPath, 'try'), steps: node.config.trySteps },
-        { segmentPath: combineNodePath(parentPath, 'catch'), steps: node.config.catchSteps },
-      ];
-    default:
-      return [];
-  }
-}
-
-export function getNodePath(dsl: FlowDefinition, targetRef: FlowNode): string | null {
-  if (dsl.trigger === targetRef) return dsl.trigger.name;
-  if (dsl.response === targetRef) return dsl.response.name;
-  const walk = (nodes: FlowNode[], parentPath: string | null): string | null => {
-    for (const n of nodes) {
-      const nodePath = combineNodePath(parentPath, n.name);
-      if (n === targetRef) return nodePath;
-      for (const slot of getChildStepSlots(n, nodePath)) {
-        const found = walk(slot.steps, slot.segmentPath);
-        if (found) return found;
-      }
-    }
-    return null;
-  };
-  return walk(dsl.steps, null);
-}
-
-export function findNodeById(nodes: FlowNode[], targetPath: string, parentPath: string | null = null): FlowNode | null {
+export function findNodeById(nodes: FlowNode[], targetId: string): FlowNode | null {
   for (const n of nodes) {
-    const nodePath = combineNodePath(parentPath, n.name);
-    if (nodePath === targetPath) return n;
-    for (const slot of getChildStepSlots(n, nodePath)) {
-      const found = findNodeById(slot.steps, targetPath, slot.segmentPath);
+    if (n.id === targetId) return n;
+    for (const list of getChildStepArrays(n)) {
+      const found = findNodeById(list, targetId);
       if (found) return found;
     }
   }
   return null;
 }
 
-export function findAnyNodeInDsl(dsl: FlowDefinition, targetPath: string): FlowNode | null {
-  if (dsl.trigger.name === targetPath) return dsl.trigger;
-  if (dsl.response?.name === targetPath) return dsl.response;
-  return findNodeById(dsl.steps, targetPath);
+export function findAnyNodeInDsl(dsl: FlowDefinition, targetId: string): FlowNode | null {
+  if (dsl.trigger.id === targetId) return dsl.trigger;
+  if (dsl.response?.id === targetId) return dsl.response;
+  return findNodeById(dsl.steps, targetId);
+}
+
+export function isDescendantNode(parent: FlowNode, candidateId: string): boolean {
+  if (parent.id === candidateId) return true;
+  for (const list of getChildStepArrays(parent)) {
+    for (const child of list) {
+      if (isDescendantNode(child, candidateId)) return true;
+    }
+  }
+  return false;
 }
 
 function countAllNodes(dsl: FlowDefinition): number {
@@ -179,6 +225,7 @@ export function getSlotSteps(
     case 'foreach':
     case 'while':
     case 'db_transaction':
+    case 'redis_lock':
       return slot === 'steps' ? parent.config.steps : null;
     case 'condition':
     case 'parallel': {
@@ -195,10 +242,6 @@ export function getSlotSteps(
   }
 }
 
-function isDescendantPath(parentPath: string, candidatePath: string): boolean {
-  return candidatePath === parentPath || candidatePath.startsWith(`${parentPath}${NODE_PATH_SEPARATOR}`);
-}
-
 function containsNodeType(root: FlowNode, targetType: FlowNodeType): boolean {
   for (const list of getChildStepArrays(root)) {
     for (const child of list) {
@@ -210,17 +253,15 @@ function containsNodeType(root: FlowNode, targetType: FlowNodeType): boolean {
 
 function hasAncestorOfType(
   nodes: FlowNode[],
-  targetPath: string,
+  targetId: string,
   ancestorType: FlowNodeType,
-  parentPath: string | null = null,
   hasMatch = false,
 ): boolean {
   for (const n of nodes) {
-    const nodePath = combineNodePath(parentPath, n.name);
     const matched = hasMatch || n.type === ancestorType;
-    if (nodePath === targetPath) return matched;
-    for (const slot of getChildStepSlots(n, nodePath)) {
-      if (hasAncestorOfType(slot.steps, targetPath, ancestorType, slot.segmentPath, matched)) {
+    if (n.id === targetId) return matched;
+    for (const list of getChildStepArrays(n)) {
+      if (hasAncestorOfType(list, targetId, ancestorType, matched)) {
         return true;
       }
     }
@@ -228,12 +269,11 @@ function hasAncestorOfType(
   return false;
 }
 
-function getNodeDepth(nodes: FlowNode[], targetPath: string, depth = 1, parentPath: string | null = null): number {
+function getNodeDepth(nodes: FlowNode[], targetId: string, depth = 1): number {
   for (const n of nodes) {
-    const nodePath = combineNodePath(parentPath, n.name);
-    if (nodePath === targetPath) return depth;
-    for (const slot of getChildStepSlots(n, nodePath)) {
-      const found = getNodeDepth(slot.steps, targetPath, depth + 1, slot.segmentPath);
+    if (n.id === targetId) return depth;
+    for (const list of getChildStepArrays(n)) {
+      const found = getNodeDepth(list, targetId, depth + 1);
       if (found > 0) return found;
     }
   }
@@ -253,28 +293,25 @@ function getSubtreeContainerHeight(node: FlowNode): number {
 
 export function findNodeLocation(
   dsl: FlowDefinition,
-  targetPath: string,
+  targetId: string,
 ): { parentNodeId: string | 'root'; slot: DropTarget['slot']; index: number } | null {
-  const idx = dsl.steps.findIndex((n) => n.name === targetPath);
+  const idx = dsl.steps.findIndex((n) => n.id === targetId);
   if (idx >= 0) return { parentNodeId: 'root', slot: 'root', index: idx };
 
   const walk = (
     nodes: FlowNode[],
-    parentPath: string,
   ): { parentNodeId: string; slot: DropTarget['slot']; index: number } | null => {
     for (const n of nodes) {
-      const nodePath = combineNodePath(parentPath, n.name);
-      if (n.type === 'foreach' || n.type === 'while' || n.type === 'db_transaction') {
-        const i = n.config.steps.findIndex((c) => combineNodePath(nodePath, c.name) === targetPath);
-        if (i >= 0) return { parentNodeId: nodePath, slot: 'steps', index: i };
-        const sub = walk(n.config.steps, nodePath);
+      if (n.type === 'foreach' || n.type === 'while' || n.type === 'db_transaction' || n.type === 'redis_lock') {
+        const i = n.config.steps.findIndex((c) => c.id === targetId);
+        if (i >= 0) return { parentNodeId: n.id, slot: 'steps', index: i };
+        const sub = walk(n.config.steps);
         if (sub) return sub;
       } else if (n.type === 'condition' || n.type === 'parallel') {
         for (const b of n.config.branches) {
-          const branchParentPath = combineNodePath(nodePath, getBranchPathSegment(n, b));
-          const i = b.steps.findIndex((c) => combineNodePath(branchParentPath, c.name) === targetPath);
-          if (i >= 0) return { parentNodeId: nodePath, slot: `branch:${b.id}`, index: i };
-          const sub = walk(b.steps, branchParentPath);
+          const i = b.steps.findIndex((c) => c.id === targetId);
+          if (i >= 0) return { parentNodeId: n.id, slot: `branch:${b.id}`, index: i };
+          const sub = walk(b.steps);
           if (sub) return sub;
         }
       } else if (n.type === 'try_catch') {
@@ -283,21 +320,16 @@ export function findNodeLocation(
           ['catch', n.config.catchSteps],
         ];
         for (const [slotName, arr] of slots) {
-          const slotPath = combineNodePath(nodePath, slotName);
-          const i = arr.findIndex((c) => combineNodePath(slotPath, c.name) === targetPath);
-          if (i >= 0) return { parentNodeId: nodePath, slot: slotName, index: i };
-          const sub = walk(arr, slotPath);
+          const i = arr.findIndex((c) => c.id === targetId);
+          if (i >= 0) return { parentNodeId: n.id, slot: slotName, index: i };
+          const sub = walk(arr);
           if (sub) return sub;
         }
       }
     }
     return null;
   };
-  for (const n of dsl.steps) {
-    const sub = walk([n], '');
-    if (sub) return sub;
-  }
-  return null;
+  return walk(dsl.steps);
 }
 
 export function canDropNode(
@@ -320,7 +352,7 @@ export function canDropNode(
   if (source.kind === 'canvas' && movingNode) {
     if (
       target.parentNodeId !== 'root' &&
-      isDescendantPath(source.nodeId, target.parentNodeId)
+      isDescendantNode(movingNode, target.parentNodeId)
     ) {
       return { allowed: false, reason: '不能将容器节点拖入自身或其子节点内' };
     }
@@ -344,6 +376,17 @@ export function canDropNode(
       : movingNode!.type === 'parallel' || containsNodeType(movingNode!, 'parallel');
   if (insideTransaction && carriesParallel) {
     return { allowed: false, reason: '数据库事务容器内禁止嵌套并行分支（parallel）' };
+  }
+
+  const insideLock =
+    target.parentNodeId !== 'root' &&
+    hasAncestorOfType(dsl.steps, target.parentNodeId, 'redis_lock');
+  const carriesSseNode =
+    source.kind === 'palette'
+      ? nodeType === 'sse_emit'
+      : movingNode!.type === 'sse_emit' || containsNodeType(movingNode!, 'sse_emit');
+  if ((insideTransaction || insideLock) && carriesSseNode) {
+    return { allowed: false, reason: '事务或 Redis 锁容器内禁止放置 SSE 推帧节点' };
   }
 
   const maxDepth = dsl.settings.maxNestingDepth || 16;
@@ -380,8 +423,11 @@ export function instantiateNodeFromDescriptor(
     descriptor.defaultConfigByTrigger?.[dsl.triggerType] ??
     descriptor.defaultConfig ??
     {};
-  const name = generateUniqueSiblingName(descriptor.label, siblings ?? dsl.steps);
+  const existingIds = collectAllNodeIds(dsl);
+  const id = generateNodeId(descriptor.type, existingIds);
+  const name = generateDefaultNodeName(descriptor.label, siblings ?? dsl.steps);
   return {
+    id,
     name,
     type: descriptor.type,
     config: structuredClone(rawConfig),
@@ -394,8 +440,11 @@ export function instantiateConnectorNode(
   connection: ConnectionDto,
   siblings?: FlowNode[],
 ): FlowNode {
-  const name = generateUniqueSiblingName(connection.name, siblings ?? dsl.steps);
+  const existingIds = collectAllNodeIds(dsl);
+  const id = generateNodeId('connector_invoke', existingIds, connection.providerType);
+  const name = generateDefaultNodeName(connection.name, siblings ?? dsl.steps);
   return {
+    id,
     name,
     type: 'connector_invoke',
     config: {
@@ -408,8 +457,39 @@ export function instantiateConnectorNode(
   };
 }
 
+function assignFreshIdsRecursive(node: FlowNode, existingIds: Set<string>): void {
+  const providerHint =
+    node.type === 'connector_invoke' && node.id.startsWith('connect_')
+      ? node.id.split('_')[1]
+      : undefined;
+  const freshId = generateNodeId(node.type, existingIds, providerHint);
+  existingIds.add(freshId);
+  node.id = freshId;
+
+  if (node.type === 'condition' || node.type === 'parallel') {
+    const branchIds = new Set<string>();
+    for (const branch of node.config.branches) {
+      const freshBranchId = generateBranchId(branchIds);
+      branchIds.add(freshBranchId);
+      branch.id = freshBranchId;
+      for (const child of branch.steps) {
+        assignFreshIdsRecursive(child, existingIds);
+      }
+    }
+    return;
+  }
+
+  for (const list of getChildStepArrays(node)) {
+    for (const child of list) {
+      assignFreshIdsRecursive(child, existingIds);
+    }
+  }
+}
+
 export function cloneNodeWithNewIds(node: FlowNode, dsl: FlowDefinition, siblings?: FlowNode[]): FlowNode {
   const cloned = structuredClone(node);
+  const existingIds = collectAllNodeIds(dsl);
+  assignFreshIdsRecursive(cloned, existingIds);
   cloned.name = generateUniqueSiblingName(`${node.name} 副本`, siblings ?? dsl.steps);
   return cloned;
 }

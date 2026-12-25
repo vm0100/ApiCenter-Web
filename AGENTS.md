@@ -31,9 +31,9 @@ src/main.tsx -> src/app/App.tsx -> src/app/app.routes.ts -> src/app/modules/*/*.
 ```
 
 - `src/app/modules/`：页面、模块路由及模块内组件；路由由模块定义，`app.routes.ts` 负责装配。
-- `src/app/core/http/client.ts`：控制面请求、`X-Admin-Secret`、`If-Match` 与错误处理的统一入口。
+- `src/app/core/http/client.ts`：控制面请求（`credentials: 'same-origin'`）、`If-Match` 与 `401`/`403` 错误处理的统一入口（零密钥缓存）。
 - `src/app/shared/`：共用 UI、代码编辑器、`types/apicenter.ts` 契约类型及 `lib/flowUtils.ts` DSL 树操作。
-- `src/app/stores/`：`flowEditorStore.ts` 维护画布编辑态，`authStore.ts` 维护管理密钥解锁状态。
+- `src/app/stores/`：`flowEditorStore.ts` 维护画布编辑态，`authStore.ts` 维护当前登录用户、会话状态与过期重登弹窗。
 - `src/environments/`、`src/app/app.config.ts`：环境参数与应用配置；`src/app/styles/tailwind.css`：全局样式和主题变量。
 - `server.ts -> server/apiRouter.ts -> server/store.ts`：本地 Express API 与内存数据，用于本地交互，不代表主仓库 ASP.NET Core 后端。
 

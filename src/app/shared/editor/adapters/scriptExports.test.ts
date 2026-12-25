@@ -62,4 +62,26 @@ module.exports = { signPayload, maskPhone };
       ],
     );
   });
+
+  it('extracts export default object methods with complex defaults and destructured params', () => {
+    const code = `
+      export default {
+        async fetchPage(page = 1, options = { size: 20 }) {
+          return { page, options };
+        },
+        compute: (a, b = 2) => a + b,
+        MAX_RETRY: 3
+      };`;
+    const result = extractScriptExports(code, null);
+    assert.deepEqual(
+      result.map((e) => ({ name: e.name, kind: e.kind })),
+      [
+        { name: 'fetchPage', kind: 'method' },
+        { name: 'compute', kind: 'method' },
+        { name: 'MAX_RETRY', kind: 'property' },
+      ],
+    );
+    assert.equal(result[0].params.includes('page'), true);
+    assert.deepEqual(result[1].params, ['a', 'b']);
+  });
 });

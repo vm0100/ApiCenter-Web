@@ -1,9 +1,10 @@
-import { createElement, Fragment } from 'react';
+import { createElement } from 'react';
 import { createBrowserRouter, Navigate, Outlet, type RouteObject } from 'react-router';
 import { appConfig } from './app.config';
-import { AdminUnlockModal } from './core/layout/AdminUnlockModal';
+import { RequireAuth } from './core/auth/RequireAuth';
 import { AppShell } from './core/layout/AppShell';
-import { NotFoundPage } from './core/pages/NotFoundPage';
+import { LoginPage } from './core/pages/LoginPage';
+import { RouteErrorPage } from './core/pages/RouteErrorPage';
 import { apiKeysShellRoutes } from './modules/api-keys/apiKeys.routes';
 import { connectionsShellRoutes } from './modules/connections/connections.routes';
 import {
@@ -13,39 +14,50 @@ import {
 import { flowsShellRoutes, flowsStandaloneRoutes } from './modules/flows/flows.routes';
 import { scriptsShellRoutes } from './modules/scripts/scripts.routes';
 import { settingsShellRoutes } from './modules/settings/settings.routes';
+import { usersShellRoutes } from './modules/users/users.routes';
 import { variablesShellRoutes } from './modules/variables/variables.routes';
 
 function RootLayout() {
-  return createElement(Fragment, null, createElement(AdminUnlockModal), createElement(Outlet));
+  return createElement(Outlet);
 }
 
 const appRoutes: RouteObject[] = [
   {
     path: '/',
     element: createElement(RootLayout),
-    errorElement: createElement(NotFoundPage),
+    errorElement: createElement(RouteErrorPage),
     children: [
       {
-        index: true,
-        element: createElement(Navigate, { to: appConfig.defaultRoute, replace: true }),
+        path: 'login',
+        element: createElement(LoginPage),
       },
       {
-        element: createElement(AppShell),
+        element: createElement(RequireAuth),
         children: [
-          ...flowsShellRoutes,
-          ...connectionsShellRoutes,
-          ...scriptsShellRoutes,
-          ...variablesShellRoutes,
-          ...executionsShellRoutes,
-          ...apiKeysShellRoutes,
-          ...settingsShellRoutes,
+          {
+            index: true,
+            element: createElement(Navigate, { to: appConfig.defaultRoute, replace: true }),
+          },
+          {
+            element: createElement(AppShell),
+            children: [
+              ...flowsShellRoutes,
+              ...connectionsShellRoutes,
+              ...scriptsShellRoutes,
+              ...variablesShellRoutes,
+              ...executionsShellRoutes,
+              ...apiKeysShellRoutes,
+              ...usersShellRoutes,
+              ...settingsShellRoutes,
+            ],
+          },
+          ...flowsStandaloneRoutes,
+          ...executionsStandaloneRoutes,
+          {
+            path: '*',
+            element: createElement(Navigate, { to: appConfig.defaultRoute, replace: true }),
+          },
         ],
-      },
-      ...flowsStandaloneRoutes,
-      ...executionsStandaloneRoutes,
-      {
-        path: '*',
-        element: createElement(Navigate, { to: appConfig.defaultRoute, replace: true }),
       },
     ],
   },

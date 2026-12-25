@@ -4,6 +4,7 @@ import { Button } from '@/app/shared/components/ui/button';
 import { LeftResizeHandle, useResizablePanelWidth } from '@/app/shared/components/ui/resize-handle';
 import type {
   ConnectionDto,
+  ConnectorDescriptor,
   DragSource,
   DropTarget,
   FlowDefinition,
@@ -34,6 +35,7 @@ export interface FlowEditorRightPanelProps {
   loadingDescriptors: boolean;
   globalVariables: GlobalVariableDto[];
   connections: ConnectionDto[];
+  connectorDescriptors?: ConnectorDescriptor[];
   scriptModules: ScriptModuleDto[];
   jsPackages: JsPackageDto[];
   activeInsertTarget: DropTarget | null;
@@ -62,6 +64,7 @@ export function FlowEditorRightPanel({
   loadingDescriptors,
   globalVariables,
   connections,
+  connectorDescriptors = [],
   scriptModules,
   jsPackages,
   activeInsertTarget,
@@ -134,6 +137,7 @@ export function FlowEditorRightPanel({
               dsl={dsl}
               descriptors={nodeDescriptors}
               connections={connections}
+              connectorDescriptors={connectorDescriptors}
               activeInsertTarget={activeInsertTarget}
               onPickNode={onPickNode}
               onPickConnection={onPickConnection}
@@ -211,6 +215,7 @@ export function FlowEditorRightPanel({
           nodeDescriptors={nodeDescriptors}
           globalVariables={globalVariables}
           connections={connections}
+          connectorDescriptors={connectorDescriptors}
           scriptModules={scriptModules}
           jsPackages={jsPackages}
           onUpdateNode={onUpdateNode}

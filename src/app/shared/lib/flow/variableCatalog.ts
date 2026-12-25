@@ -10,13 +10,10 @@ import type {
   VariableTreeNode,
 } from '../../types/apicenter.ts';
 import {
-  combineNodePath,
   findAnyNodeInDsl,
   formatPropertyAccess,
   formatStepsExpression,
-  getBranchPathSegment,
   getVarDeclareSchema,
-  NODE_PATH_SEPARATOR,
 } from './nodeTree.ts';
 
 function schemaToTreeNode(
@@ -253,10 +250,10 @@ function buildCronTriggerGroup(trigger: CronTriggerNode): VariableTreeNode {
   return tree;
 }
 
-function buildStepOutputNode(node: FlowNode, nodePath: string, outputSchema: DataSchemaNode): VariableTreeNode {
-  const basePath = formatStepsExpression(nodePath);
+function buildStepOutputNode(node: FlowNode, outputSchema: DataSchemaNode): VariableTreeNode {
+  const basePath = formatStepsExpression(node.id);
   const children: VariableTreeNode[] = [
-    schemaToTreeNode('output', `${basePath}.output`, outputSchema, nodePath),
+    schemaToTreeNode('output', `${basePath}.output`, outputSchema, node.id),
   ];
   if (node.errorPolicy?.mode === 'continue') {
     children.push(
@@ -272,38 +269,34 @@ function buildStepOutputNode(node: FlowNode, nodePath: string, outputSchema: Dat
             details: { type: 'any' },
           },
         },
-        nodePath,
+        node.id,
       ),
     );
   }
   return {
-    key: node.name,
+    key: node.id,
     path: basePath,
     label: node.name,
     description: node.name,
     dataType: 'object',
-    sourceNodeId: nodePath,
+    sourceNodeId: node.id,
     children,
   };
 }
 
 interface StepTreeEntry {
-  nodePath: string;
+  parentLabel?: string;
   leaf: VariableTreeNode;
 }
 
-function buildNestedStepTree(entries: StepTreeEntry[]): VariableTreeNode[] {
+function buildStepTreeEntries(entries: StepTreeEntry[]): VariableTreeNode[] {
   const counts = new Map<string, number>();
   for (const entry of entries) {
-    counts.set(entry.leaf.key, (counts.get(entry.leaf.key) ?? 0) + 1);
+    counts.set(entry.leaf.label, (counts.get(entry.leaf.label) ?? 0) + 1);
   }
   return entries.map((entry) => {
-    if ((counts.get(entry.leaf.key) ?? 0) <= 1) return entry.leaf;
-    const segments = entry.nodePath.split(NODE_PATH_SEPARATOR).filter(Boolean);
-    const parentLabel = segments.slice(0, -1).join(' / ');
-    return parentLabel
-      ? { ...entry.leaf, label: `${entry.leaf.key} (${parentLabel})` }
-      : entry.leaf;
+    if ((counts.get(entry.leaf.label) ?? 0) <= 1 || !entry.parentLabel) return entry.leaf;
+    return { ...entry.leaf, label: `${entry.leaf.label} (${entry.parentLabel})` };
   });
 }
 
@@ -358,7 +351,7 @@ export function collectAvailableVariables(
       : buildCronTriggerGroup(dsl.trigger),
   ];
 
-  if (targetNodeId === dsl.trigger.name) return rootGroups;
+  if (targetNodeId === dsl.trigger.id) return rootGroups;
 
   interface LexState {
     vars: Map<string, VariableTreeNode>;
@@ -375,17 +368,15 @@ export function collectAvailableVariables(
 
   let resolved: LexState | null = null;
 
-  const visit = (nodes: FlowNode[], parentPath: string | null, state: LexState): boolean => {
+  const visit = (nodes: FlowNode[], parentLabel: string | undefined, state: LexState): boolean => {
     for (const node of nodes) {
-      const nodePath = combineNodePath(parentPath, node.name);
-      if (nodePath === targetNodeId) {
+      if (node.id === targetNodeId) {
         resolved = clone(state);
         if (node.type === 'throw_error' && !resolved.catchError) {
-          resolved.catchError = buildCatchErrorGroupNode(nodePath);
+          resolved.catchError = buildCatchErrorGroupNode(node.id);
         }
         return true;
       }
-      if (node.disabled) continue;
 
       switch (node.type) {
         case 'var_declare': {
@@ -394,7 +385,7 @@ export function collectAvailableVariables(
             if (!propName) continue;
             state.vars.set(
               propName,
-              schemaToTreeNode(propName, formatPropertyAccess('vars', propName), propSchema, nodePath),
+              schemaToTreeNode(propName, formatPropertyAccess('vars', propName), propSchema, node.id),
             );
           }
           break;
@@ -403,8 +394,8 @@ export function collectAvailableVariables(
           break;
         case 'condition': {
           for (const b of node.config.branches) {
-            const branchPath = combineNodePath(nodePath, getBranchPathSegment(node, b));
-            if (visit(b.steps, branchPath, clone(state))) return true;
+            const label = parentLabel ? `${parentLabel} / ${b.label}` : b.label;
+            if (visit(b.steps, label, clone(state))) return true;
           }
           break;
         }
@@ -413,7 +404,7 @@ export function collectAvailableVariables(
           const itemAlias = node.config.itemAlias || 'item';
           const indexAlias = node.config.indexAlias || 'index';
           const sourcePath = extractForeachSourcePath(node.config.source);
-          const builtSteps = buildNestedStepTree(loopState.stepEntries);
+          const builtSteps = buildStepTreeEntries(loopState.stepEntries);
           const availableRoots: VariableTreeNode[] = [
             ...rootGroups,
             ...loopState.loops.values(),
@@ -452,7 +443,7 @@ export function collectAvailableVariables(
           ) {
             const inferred = inferSchemaFromConstArray(node.config.source.value);
             if (inferred && inferred.type !== 'any') {
-              itemTemplate = schemaToTreeNode(itemAlias, itemAlias, inferred, nodePath);
+              itemTemplate = schemaToTreeNode(itemAlias, itemAlias, inferred, node.id);
             }
           }
           loopState.loops.set(
@@ -464,7 +455,7 @@ export function collectAvailableVariables(
                   itemAlias,
                   `${itemAlias} (当前元素)`,
                   itemTemplate.description || '当前元素',
-                  nodePath,
+                  node.id,
                 )
               : {
                   key: itemAlias,
@@ -472,7 +463,7 @@ export function collectAvailableVariables(
                   label: `${itemAlias} (当前元素)`,
                   description: '当前元素',
                   dataType: 'any',
-                  sourceNodeId: nodePath,
+                  sourceNodeId: node.id,
                 },
           );
           loopState.loops.set(indexAlias, {
@@ -481,17 +472,17 @@ export function collectAvailableVariables(
             label: `${indexAlias} (循环索引)`,
             description: '循环索引',
             dataType: 'integer',
-            sourceNodeId: nodePath,
+            sourceNodeId: node.id,
           });
-          if (visit(node.config.steps, nodePath, loopState)) return true;
+          if (visit(node.config.steps, node.name, loopState)) return true;
           break;
         }
         case 'while': {
           const whileState = clone(state);
-          if (visit(node.config.steps, nodePath, whileState)) return true;
+          if (visit(node.config.steps, node.name, whileState)) return true;
           state.stepEntries.push({
-            nodePath,
-            leaf: buildStepOutputNode(node, nodePath, {
+            parentLabel,
+            leaf: buildStepOutputNode(node, {
               type: 'object',
               properties: { iterations: { type: 'integer', description: '实际循环次数' } },
             }),
@@ -500,8 +491,8 @@ export function collectAvailableVariables(
         }
         case 'loop_break':
           state.stepEntries.push({
-            nodePath,
-            leaf: buildStepOutputNode(node, nodePath, {
+            parentLabel,
+            leaf: buildStepOutputNode(node, {
               type: 'object',
               properties: { broken: { type: 'boolean', description: '是否中断循环' } },
             }),
@@ -512,8 +503,8 @@ export function collectAvailableVariables(
           for (const b of node.config.branches) {
             const bs = clone(state);
             const before = bs.stepEntries.length;
-            const branchPath = combineNodePath(nodePath, getBranchPathSegment(node, b));
-            if (visit(b.steps, branchPath, bs)) return true;
+            const label = parentLabel ? `${parentLabel} / ${b.name}` : b.name;
+            if (visit(b.steps, label, bs)) return true;
             merged.push(...bs.stepEntries.slice(before));
           }
           state.stepEntries.push(...merged);
@@ -522,14 +513,14 @@ export function collectAvailableVariables(
         case 'try_catch': {
           const ts = clone(state);
           const bt = ts.stepEntries.length;
-          if (visit(node.config.trySteps, combineNodePath(nodePath, 'try'), ts)) return true;
+          if (visit(node.config.trySteps, `${node.name} / try`, ts)) return true;
           const tryNew = ts.stepEntries.slice(bt);
 
           const cs = clone(state);
           cs.stepEntries.push(...tryNew);
-          cs.catchError = buildCatchErrorGroupNode(nodePath);
+          cs.catchError = buildCatchErrorGroupNode(node.id);
           const bc = cs.stepEntries.length;
-          if (visit(node.config.catchSteps, combineNodePath(nodePath, 'catch'), cs)) return true;
+          if (visit(node.config.catchSteps, `${node.name} / catch`, cs)) return true;
           const catchNew = cs.stepEntries.slice(bc);
 
           state.stepEntries.push(...tryNew, ...catchNew);
@@ -538,27 +529,46 @@ export function collectAvailableVariables(
         case 'db_transaction': {
           const txs = clone(state);
           const before = txs.stepEntries.length;
-          if (visit(node.config.steps, nodePath, txs)) return true;
+          if (visit(node.config.steps, node.name, txs)) return true;
           state.stepEntries.push(...txs.stepEntries.slice(before));
           state.stepEntries.push({
-            nodePath,
-            leaf: buildStepOutputNode(node, nodePath, {
+            parentLabel,
+            leaf: buildStepOutputNode(node, {
               type: 'object',
               properties: { committed: { type: 'boolean' } },
             }),
           });
           break;
         }
+        case 'redis_lock': {
+          const ls = clone(state);
+          const before = ls.stepEntries.length;
+          if (visit(node.config.steps, node.name, ls)) return true;
+          state.stepEntries.push(...ls.stepEntries.slice(before));
+          state.stepEntries.push({
+            parentLabel,
+            leaf: buildStepOutputNode(node, {
+              type: 'object',
+              properties: {
+                acquired: { type: 'boolean' },
+                released: { type: 'boolean' },
+                lockKey: { type: 'string' },
+                waitedMs: { type: 'number' },
+              },
+            }),
+          });
+          break;
+        }
         case 'connector_invoke':
           state.stepEntries.push({
-            nodePath,
-            leaf: buildStepOutputNode(node, nodePath, node.config.outputSchema ?? { type: 'object' }),
+            parentLabel,
+            leaf: buildStepOutputNode(node, node.config.outputSchema ?? { type: 'object' }),
           });
           break;
         case 'list_op':
           state.stepEntries.push({
-            nodePath,
-            leaf: buildStepOutputNode(node, nodePath, {
+            parentLabel,
+            leaf: buildStepOutputNode(node, {
               type: node.config.operation === 'count' ? 'integer' : 'any',
             }),
           });
@@ -571,9 +581,9 @@ export function collectAvailableVariables(
   };
 
   const rootState: LexState = { vars: new Map(), stepEntries: [], loops: new Map(), catchError: null };
-  visit(dsl.steps, null, rootState);
+  visit(dsl.steps, undefined, rootState);
   const finalState = resolved ?? rootState;
-  const nestedSteps = buildNestedStepTree(finalState.stepEntries);
+  const stepNodes = buildStepTreeEntries(finalState.stepEntries);
 
   for (const loopVar of finalState.loops.values()) rootGroups.push(loopVar);
   if (finalState.catchError) rootGroups.push(finalState.catchError);
@@ -587,14 +597,14 @@ export function collectAvailableVariables(
       children: Array.from(finalState.vars.values()),
     });
   }
-  if (nestedSteps.length > 0) {
+  if (stepNodes.length > 0) {
     rootGroups.push({
       key: 'steps',
       path: 'steps',
       label: '上游节点输出 (steps)',
       description: '上游节点输出',
       dataType: 'object',
-      children: nestedSteps,
+      children: stepNodes,
     });
   }
   return rootGroups;

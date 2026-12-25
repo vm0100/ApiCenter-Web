@@ -14,16 +14,6 @@ export function updateRuntimeSettings(
   });
 }
 
-export function updateAdminSecret(
-  currentSecret: string,
-  newSecret: string,
-): Promise<{ configured: boolean; updatedAt: string | null }> {
-  return apiRequest<{ configured: boolean; updatedAt: string | null }>('/settings/admin-secret', {
-    method: 'PUT',
-    body: { currentSecret, newSecret },
-  });
-}
-
 export function listAuditLogs(params?: {
   pageSize?: number;
   entityType?: string;

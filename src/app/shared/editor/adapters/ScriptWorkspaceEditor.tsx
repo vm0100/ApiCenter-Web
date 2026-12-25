@@ -12,6 +12,7 @@ import type {
 } from '@/app/shared/types/apicenter';
 import { LightCodeEditor } from '../core/LightCodeEditor';
 import type { EditorExtraLib } from '../core/monacoConfig';
+import { buildStepDisplayMapFromVariables } from '../core/stepPillDecorations';
 import { buildFlowContextDts } from './flowContextDts';
 import { ScriptDependencyManager } from './ScriptDependencySelector';
 import { getScriptTypingsCached } from './scriptTypingsClient';
@@ -105,6 +106,11 @@ export function ScriptWorkspaceEditor({
     [typingsLibs, contextLibs],
   );
 
+  const stepDisplayMap = useMemo(
+    () => buildStepDisplayMapFromVariables(variables),
+    [variables],
+  );
+
   const keepEditorFocusOnMouseDown = (e: MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
     if (target && (target.closest('input, textarea, select') || target.isContentEditable)) {
@@ -122,6 +128,7 @@ export function ScriptWorkspaceEditor({
           language="JavaScript"
           placeholder={placeholder}
           extraLibs={extraLibs}
+          stepDisplayMap={stepDisplayMap}
           onInsertReady={handleInsertReady}
           borderless
           hideHeader

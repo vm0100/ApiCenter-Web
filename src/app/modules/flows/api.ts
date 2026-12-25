@@ -1,4 +1,5 @@
-import { apiRequest } from '@/app/core/http/client';
+import { appConfig } from '@/app/app.config';
+import { ApiError, apiRequest } from '@/app/core/http/client';
 import type {
   CronJobDto,
   ExecutionDetailDto,
@@ -172,6 +173,93 @@ export function debugFlow(
       body: payload,
     },
   );
+}
+
+export interface DebugStreamEventFrame {
+  event: string | null;
+  id: string | null;
+  data: string;
+  retryMs: number | null;
+}
+
+export async function debugFlowStream(
+  flowId: string,
+  payload: { draftDsl?: FlowDefinition; triggerTime?: string; input: unknown },
+  options: {
+    onEvent: (frame: DebugStreamEventFrame) => void;
+    signal?: AbortSignal;
+  },
+): Promise<ExecutionDetailDto> {
+  const headers = new Headers({
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  });
+
+  const response = await fetch(`${appConfig.apiBasePrefix}/flows/${flowId}/debug/stream`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
+
+  if (!response.ok || !response.body) {
+    const text = await response.text();
+    throw new ApiError('DEBUG_STREAM_FAILED', text || `流式调试请求失败 (${response.status})`, response.status);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result: ExecutionDetailDto | null = null;
+
+  const dispatchBlock = (block: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      const line = rawLine.replace(/\r$/, '');
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).replace(/^ /, ''));
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n');
+    if (eventName === 'sse_output') {
+      const parsed = JSON.parse(rawData) as DebugStreamEventFrame;
+      options.onEvent(parsed);
+    } else if (eventName === 'debug_done') {
+      result = JSON.parse(rawData) as ExecutionDetailDto;
+    } else if (eventName === 'error') {
+      const err = JSON.parse(rawData) as { code?: string; message?: string; httpStatus?: number };
+      throw new ApiError(err.code ?? 'DEBUG_STREAM_ERROR', err.message ?? '流式调试失败', err.httpStatus ?? 500);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx = buffer.indexOf('\n\n');
+    while (idx >= 0) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      dispatchBlock(block);
+      idx = buffer.indexOf('\n\n');
+    }
+  }
+
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
+  }
+
+  if (!result) {
+    throw new ApiError('DEBUG_STREAM_INCOMPLETE', '流式调试未返回 debug_done 终态结果。', 500);
+  }
+
+  return result;
 }
 
 export function listFlowVersions(

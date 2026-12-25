@@ -127,8 +127,8 @@ export function VariablesPage() {
     const nextErrors: { varKey?: string; value?: string } = {};
     if (!form.varKey.trim()) {
       nextErrors.varKey = '请输入变量键名';
-    } else if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(form.varKey.trim())) {
-      nextErrors.varKey = '仅支持字母、数字与下划线，且不能以数字开头';
+    } else if (!/^[A-Z][A-Z0-9_]{1,127}$/.test(form.varKey.trim())) {
+      nextErrors.varKey = '必须以大写字母开头，仅支持大写字母、数字与下划线，长度 2–128 位';
     }
 
     const parsed = parseVariableValue(form.valueType, form.value);
@@ -147,7 +147,9 @@ export function VariablesPage() {
       toast.success('全局变量已创建');
       load();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setFormErrors({ varKey: msg });
+      toast.error(msg);
     }
   };
 

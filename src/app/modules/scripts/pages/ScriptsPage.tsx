@@ -72,6 +72,7 @@ export function ScriptsPage() {
     version: '1.0.0',
     description: '',
     bundleCode: '',
+    moduleFormat: 'cjs',
   });
 
   const [replacingPkg, setReplacingPkg] = useState<JsPackageDto | null>(null);
@@ -212,7 +213,7 @@ export function ScriptsPage() {
         version: newPkg.version.trim() || '1.0.0',
         description: newPkg.description.trim(),
         bundleCode: newPkg.bundleCode,
-        moduleFormat: 'cjs',
+        moduleFormat: newPkg.moduleFormat,
       });
       setShowNewPkg(false);
       setNewPkg({
@@ -221,6 +222,7 @@ export function ScriptsPage() {
         version: '1.0.0',
         description: '',
         bundleCode: '',
+        moduleFormat: 'cjs',
       });
       toast.success('JS 包已导入');
       await loadCurrentTab();

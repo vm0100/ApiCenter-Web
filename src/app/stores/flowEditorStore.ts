@@ -11,11 +11,12 @@ import type {
 import {
   canDropNode,
   cloneNodeWithNewIds,
+  collectAllNodeIds,
   findNodeById,
   findNodeLocation,
-  generateUniqueSiblingName,
-  getNodePath,
+  generateNodeId,
   getSlotSteps,
+  isDescendantNode,
 } from '@/app/shared/lib/flowUtils';
 
 interface FlowEditorState {
@@ -114,7 +115,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       isDirty: false,
       saving: false,
       triggerSelected: true,
-      selectedNodeId: dsl.trigger.name,
+      selectedNodeId: dsl.trigger.id,
       zoom: 1,
       diagnosticsByNode: {},
       past: [],
@@ -151,10 +152,15 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     if (!dsl) return;
     if (triggerSelected && dsl.triggerType === templateDsl.triggerType) return;
     const next = structuredClone(dsl);
-    const preservedName = next.trigger.name || next.name;
+    const preservedName = next.trigger.name.trim() || next.name.trim();
+    const defaultTriggerName =
+      templateDsl.trigger.name.trim() ||
+      (templateDsl.triggerType === 'cron' ? '定时触发1' : 'API 请求1');
+    const resolvedName = preservedName || defaultTriggerName;
     next.triggerType = templateDsl.triggerType;
     next.trigger = structuredClone(templateDsl.trigger);
-    next.trigger.name = preservedName;
+    next.name = resolvedName;
+    next.trigger.name = resolvedName;
     next.response =
       templateDsl.triggerType === 'api'
         ? next.response ?? structuredClone(templateDsl.response)
@@ -162,7 +168,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     set({
       dsl: next,
       triggerSelected: true,
-      selectedNodeId: next.trigger.name,
+      selectedNodeId: next.trigger.id,
       past: triggerSelected || Boolean(flowId) ? pushPast(past, dsl) : past,
       future: [],
       isDirty: true,
@@ -174,7 +180,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     if (!dsl) return;
     set({
       triggerSelected: false,
-      selectedNodeId: dsl.trigger.name,
+      selectedNodeId: dsl.trigger.id,
       isDirty: true,
       diagnosticsByNode: {},
     });
@@ -191,14 +197,17 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     const arr = getSlotSteps(next, target.parentNodeId, target.slot);
     if (!arr) return;
     const inserted = structuredClone(node);
-    inserted.name = generateUniqueSiblingName(inserted.name, arr);
+    const existingIds = collectAllNodeIds(next);
+    if (!inserted.id || existingIds.has(inserted.id)) {
+      inserted.id = generateNodeId(inserted.type, existingIds);
+    }
     const idx = Math.max(0, Math.min(arr.length, target.index));
     arr.splice(idx, 0, inserted);
     set({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: getNodePath(next, inserted),
+      selectedNodeId: inserted.id,
       isDirty: true,
     });
   },
@@ -216,9 +225,6 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     const [moving] = oldArr.splice(oldLoc.index, 1);
     const newArr = getSlotSteps(next, target.parentNodeId, target.slot);
     if (!newArr || !moving) return;
-    if (oldLoc.parentNodeId !== target.parentNodeId || oldLoc.slot !== target.slot) {
-      moving.name = generateUniqueSiblingName(moving.name, newArr);
-    }
     let insertIdx = target.index;
     if (oldLoc.parentNodeId === target.parentNodeId && oldLoc.slot === target.slot && oldLoc.index < insertIdx) {
       insertIdx -= 1;
@@ -228,7 +234,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: getNodePath(next, moving),
+      selectedNodeId: moving.id,
       isDirty: true,
     });
   },
@@ -238,11 +244,13 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
     if (!dsl) return;
     const next = structuredClone(dsl);
     let target: FlowNode | null = null;
-    if (next.trigger.name === nodeId) target = next.trigger;
-    else if (next.response?.name === nodeId) target = next.response;
+    if (next.trigger.id === nodeId) target = next.trigger;
+    else if (next.response?.id === nodeId) target = next.response;
     else target = findNodeById(next.steps, nodeId);
     if (!target) return;
+    const originalId = target.id;
     updater(target);
+    target.id = originalId;
     if (target === next.trigger) {
       next.name = target.name;
     }
@@ -250,7 +258,7 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: getNodePath(next, target),
+      selectedNodeId: target.id,
       isDirty: true,
     });
   },
@@ -271,27 +279,27 @@ export const useFlowEditorStore = create<FlowEditorState>((set, get) => ({
   deleteNode: (nodeId) => {
     const { dsl, past, selectedNodeId } = get();
     if (!dsl) return;
-    if (nodeId === dsl.trigger.name || nodeId === dsl.response?.name) return;
+    if (nodeId === dsl.trigger.id || nodeId === dsl.response?.id) return;
     const next = structuredClone(dsl);
     const loc = findNodeLocation(next, nodeId);
     if (!loc) return;
     const arr = getSlotSteps(next, loc.parentNodeId, loc.slot);
     if (!arr) return;
-    arr.splice(loc.index, 1);
+    const [removed] = arr.splice(loc.index, 1);
     const selectionDeleted =
-      selectedNodeId === nodeId || (selectedNodeId?.startsWith(`${nodeId}/`) ?? false);
+      removed && selectedNodeId ? isDescendantNode(removed, selectedNodeId) : false;
     set({
       dsl: next,
       past: pushPast(past, dsl),
       future: [],
-      selectedNodeId: selectionDeleted ? next.trigger.name : selectedNodeId,
+      selectedNodeId: selectionDeleted ? next.trigger.id : selectedNodeId,
       isDirty: true,
     });
   },
 
   duplicateNode: (nodeId) => {
     const { dsl } = get();
-    if (!dsl || nodeId === dsl.trigger.name || nodeId === dsl.response?.name) return;
+    if (!dsl || nodeId === dsl.trigger.id || nodeId === dsl.response?.id) return;
     const node = findNodeById(dsl.steps, nodeId);
     const loc = findNodeLocation(dsl, nodeId);
     if (!node || !loc) return;

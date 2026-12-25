@@ -9,6 +9,7 @@ import {
 } from './debugParams.ts';
 
 const sampleApiTrigger: ApiTriggerNode = {
+  id: 'api_trigger_orders',
   name: '获取用户订单汇总',
   type: 'api_trigger',
   config: {
@@ -36,6 +37,7 @@ const sampleApiTrigger: ApiTriggerNode = {
 };
 
 const sampleCronTrigger: CronTriggerNode = {
+  id: 'trigger_cron_sync',
   name: '定时同步',
   type: 'cron_trigger',
   config: {

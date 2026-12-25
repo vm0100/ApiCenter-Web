@@ -3,10 +3,6 @@ import { useAuthStore } from '@/app/stores/authStore';
 
 const API_BASE_PREFIX = appConfig.apiBasePrefix;
 
-export function setAdminSecret(secret: string, persistLocal = true): void {
-  useAuthStore.getState().setSecret(secret, persistLocal);
-}
-
 export class ApiError extends Error {
   code: string;
   status: number;
@@ -34,17 +30,11 @@ function formatIfMatchHeader(ifMatch: number | string): string {
   return trimmed.startsWith('v') ? `"${trimmed}"` : `"v${trimmed}"`;
 }
 
-const AUTH_UNLOCK_CODES = new Set([
-  'AUTH_ADMIN_SECRET_MISSING',
-  'AUTH_ADMIN_SECRET_INVALID',
-]);
-
 export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   ifMatch?: number | string;
   basePrefix?: string;
   skipAuthRetry?: boolean;
-  adminSecretOverride?: string;
   _retried?: boolean;
 }
 
@@ -57,7 +47,6 @@ export async function apiRequest<T>(
     ifMatch,
     basePrefix = API_BASE_PREFIX,
     skipAuthRetry = false,
-    adminSecretOverride,
     _retried = false,
     headers: initHeaders,
     ...restInit
@@ -88,16 +77,13 @@ export async function apiRequest<T>(
     }
   }
 
-  const secret = adminSecretOverride ?? useAuthStore.getState().adminSecret;
-  if (secret) {
-    headers.set('X-Admin-Secret', secret);
-  }
   if (ifMatch !== undefined) {
     headers.set('If-Match', formatIfMatchHeader(ifMatch));
   }
 
   const response = await fetch(`${basePrefix}${path}`, {
     ...restInit,
+    credentials: 'same-origin',
     headers,
     body: fetchBody,
   });
@@ -109,15 +95,15 @@ export async function apiRequest<T>(
       traceId?: string;
       details?: unknown;
     };
-    if (!errBody.code || AUTH_UNLOCK_CODES.has(errBody.code)) {
-      const unlocked = await useAuthStore.getState().requestUnlock();
-      if (unlocked) {
+    if (!errBody.code || errBody.code === 'AUTH_UNAUTHORIZED') {
+      const reauthenticated = await useAuthStore.getState().requestReauth();
+      if (reauthenticated) {
         return apiRequest<T>(path, { ...options, _retried: true });
       }
     }
     throw new ApiError(
-      errBody.code ?? 'AUTH_ADMIN_SECRET_MISSING',
-      errBody.message ?? '管理密钥无效或未解锁',
+      errBody.code ?? 'AUTH_UNAUTHORIZED',
+      errBody.message ?? '登录会话已失效，请重新登录',
       response.status,
       errBody.traceId,
       errBody.details,
@@ -142,11 +128,4 @@ export async function apiRequest<T>(
 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
-}
-
-export function verifyAdminSecret(candidateSecret: string) {
-  return apiRequest<{ configured: boolean; updatedAt: string | null }>('/settings/admin-secret', {
-    skipAuthRetry: true,
-    adminSecretOverride: candidateSecret,
-  });
 }
