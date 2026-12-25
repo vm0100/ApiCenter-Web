@@ -157,8 +157,8 @@ export function SettingsPage() {
     if (!currentPassword) {
       nextErrors.currentPassword = '请输入当前密码';
     }
-    if (newPassword.length < 8) {
-      nextErrors.newPassword = '新密码长度不能少于 8 位字符，且需包含大小写字母与数字';
+    if (newPassword.length < 6) {
+      nextErrors.newPassword = '新密码长度不能少于 6 位';
     }
     if (confirmPassword !== newPassword) {
       nextErrors.confirmPassword = '两次输入的密码不一致';

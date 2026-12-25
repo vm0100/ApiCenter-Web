@@ -40,8 +40,8 @@ export function ResetPasswordDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    if (newPassword.length < 8) {
-      setError('新密码长度不能少于 8 位，且需包含大小写字母与数字');
+    if (newPassword.length < 6) {
+      setError('新密码长度不能少于 6 位');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -74,7 +74,7 @@ export function ResetPasswordDialog({
               disabled={submitting}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="至少 8 位，含大小写字母与数字"
+              placeholder="至少 6 位"
             />
           </div>
 

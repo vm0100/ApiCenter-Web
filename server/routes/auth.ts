@@ -48,7 +48,7 @@ function toUserResponse(user: MockUserRecord) {
 }
 
 function validatePasswordPolicy(password: string): boolean {
-  return password.length >= 8 && /[a-z]/.test(password) && /[A-Z]/.test(password) && /\d/.test(password);
+  return password.length >= 6;
 }
 
 export function createAuthRouter(store: ApiCenterStore): Router {
@@ -140,7 +140,7 @@ export function createAuthRouter(store: ApiCenterStore): Router {
       return;
     }
     if (!validatePasswordPolicy(newPassword)) {
-      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '新密码至少 8 位且须包含大小写字母和数字。');
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '新密码至少 6 位。');
       return;
     }
 
@@ -205,7 +205,7 @@ export function createAuthRouter(store: ApiCenterStore): Router {
       return;
     }
     if (!validatePasswordPolicy(password)) {
-      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '密码至少 8 位且须包含大小写字母和数字。');
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '密码至少 6 位。');
       return;
     }
     if (store.users.some((u) => u.userName.toLowerCase() === userName.toLowerCase())) {
@@ -285,7 +285,7 @@ export function createAuthRouter(store: ApiCenterStore): Router {
     }
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (!validatePasswordPolicy(newPassword)) {
-      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '新密码至少 8 位且须包含大小写字母和数字。');
+      sendApiError(res, 400, 'COMMON_VALIDATION_FAILED', '新密码至少 6 位。');
       return;
     }
     user.passwordHash = hashSecret(newPassword);

@@ -36,7 +36,7 @@ export function ChangePasswordPanel({
         <div>
           <h2 className="text-sm font-semibold text-foreground">修改当前账号密码</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            新密码至少 8 位，需包含大小写字母和数字。修改后其他设备的登录会话将立即失效。
+            新密码至少 6 位。修改后其他设备的登录会话将立即失效。
           </p>
         </div>
 
@@ -73,7 +73,7 @@ export function ChangePasswordPanel({
               onNewPasswordChange(e.target.value);
               onClearError('newPassword');
             }}
-            placeholder="至少 8 位，含大小写字母与数字"
+            placeholder="至少 6 位"
           />
           {errors.newPassword && (
             <p className="text-xs text-destructive">{errors.newPassword}</p>

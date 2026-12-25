@@ -82,8 +82,8 @@ export function UserFormDialog({
       setError('请输入显示名称');
       return;
     }
-    if (!editingUser && password.length < 8) {
-      setError('初始密码长度不能少于 8 位，且需包含大小写字母与数字');
+    if (!editingUser && password.length < 6) {
+      setError('初始密码长度不能少于 6 位');
       return;
     }
     if (selectedRoles.length === 0) {
@@ -164,7 +164,7 @@ export function UserFormDialog({
                 disabled={submitting}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="至少 8 位，含大小写字母与数字"
+                placeholder="至少 6 位"
               />
             </div>
           )}
